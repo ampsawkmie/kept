@@ -11,7 +11,7 @@ const shortDate = s => { const e = { date: s }; return (D(e) ? D(e) + ' ' : '') 
 const fullDate = s => { const e = { date: s }; return (D(e) ? D(e) + ' ' : '') + MON[M(e)] + ' ' + Y(e); };
 const span = e => fullDate(e.date) + (e.end ? ' to ' + fullDate(e.end) : '');
 const title = e => e.text || (e.kind === 'sport' ? sesTitle(e) : 'A photo');
-const NAME = { life: 'Life', work: 'Work', sport: 'Activity' }, INK = { life: '#D9836F', work: '#6F93CF', sport: '#5FA57C' };
+const NAME = { life: 'Life', work: 'Work', sport: 'Activity', thought: 'Words' }, INK = { life: '#D9836F', work: '#6F93CF', sport: '#5FA57C' };
 /* activities */
 const ACT = { run: 'Run', tt: 'Table tennis', walk: 'Walk or hike' }, FAR = { run: 1, walk: 1 };
 const num = (v, max) => { const n = typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && n > 0 ? Math.min(max, Math.round(n * 100) / 100) : 0; };
@@ -46,10 +46,14 @@ const all = s => run(s, 'readonly', o => o.getAll());
 
 let entries = new Map(), conf = null, last = 0;
 const kept = () => [...entries.values()].filter(e => !e.deleted && e.kind !== 'year');
+const dated = () => kept().filter(e => e.kind !== 'thought');
 const sessions = () => kept().filter(e => e.kind === 'sport');
 /* Life, Work, and only those sessions marked as a highlight, so training doesn't bury the year. */
 const yearDocs = () => [...entries.values()].filter(e => e.kind === 'year' && !e.deleted);
-const live = () => kept().filter(e => e.kind !== 'sport' || e.star);
+const live = () => dated().filter(e => e.kind !== 'sport' || e.star);
+/* Quotes and thoughts live on their own page, outside the years. The heading is whoever said it, or Thoughts for one's own. */
+const words = () => kept().filter(e => e.kind === 'thought');
+const headOf = e => e.by || 'Thoughts';
 const saveEntry = async e => { e.updated = Math.max(Date.now(), (e.updated || 0) + 1); e.dirty = true; await put('entries', e); entries.set(e.id, e); };
 
 /* A saved or restored record is rebuilt field by field, so nothing unexpected gets in. */
@@ -58,10 +62,11 @@ const names = v => { const known = new Map(); for (const e of entries.values()) 
   for (let n of (Array.isArray(v) ? v : String(v || '').split(/,|&|\sand\s/i))) { n = str(n, 60).trim().replace(/\s+/g, ' '); if (n && !out.some(x => x.toLowerCase() === n.toLowerCase())) out.push(known.get(n.toLowerCase()) || n); } return out.slice(0, 20); };
 const and = xs => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs.at(-1);
 const clean = o => o && okId(o.id) && isDate(o.date) ? {
-  id: o.id, kind: ['work', 'sport', 'year'].includes(o.kind) ? o.kind : 'life', text: str(o.text, 2000), date: o.date, end: isDate(o.end) ? o.end : '',
-  note: str(o.note), star: !!o.star, cas: !!o.cas, type: str(o.type, 80), role: str(o.role, 200), org: str(o.org, 200), level: str(o.level, 40),
+  id: o.id, kind: ['work', 'sport', 'year', 'thought'].includes(o.kind) ? o.kind : 'life', text: str(o.text, o.kind === 'thought' ? 100000 : 2000), date: o.date, end: isDate(o.end) ? o.end : '',
+  note: str(o.note, 100000), star: !!o.star, cas: !!o.cas, type: str(o.type, 80), role: str(o.role, 200), org: str(o.org, 200), level: str(o.level, 40),
   photos: (Array.isArray(o.photos) ? o.photos : []).filter(okId), made: +o.made || 0, updated: +o.updated || 0, deleted: !!o.deleted,
   who: names(Array.isArray(o.who) ? o.who : []), later: (Array.isArray(o.later) ? o.later : []).filter(l => l && isDate(l.at) && str(l.text)).slice(0, 50).map(l => ({ at: l.at, text: str(l.text, 4000) })),
+  ...(o.kind === 'thought' ? { by: str(o.by, 200).replace(/\s+/g, ' ').trim() } : {}),
   ...(o.kind === 'year' ? { name: str(o.name, 120), letter: str(o.letter, 20000), five: (Array.isArray(o.five) ? o.five : []).filter(okId).slice(0, 5), done: !!o.done, read: !!o.read } : {}),
   ...(o.kind === 'sport' ? { sport: ACT[o.sport] ? o.sport : 'run', km: num(o.km, 1000), mins: num(o.mins, 6000), ...Object.fromEntries(['floors', 'gf', 'ga'].filter(k => num(o[k], 1e5)).map(k => [k, num(o[k], 1e5)])), ...(o.opp ? { opp: str(o.opp, 80) } : {}) } : {})
 } : null;
@@ -77,17 +82,20 @@ const img = (id, alt = '') => `<img data-p="${esc(id)}" alt="${esc(alt)}">`;
 const paint = root => root.querySelectorAll('img[data-p]').forEach(async i => { const u = await photoUrl(i.dataset.p); if (u) i.src = u; else i.remove(); });
 /* toBlob may wait seconds for the browser to be idle; this encodes at once, with a breath between pictures. */
 const jpeg = async (c, q) => { await new Promise(r => setTimeout(r)); const u = c.toDataURL('image/jpeg', q); if (!u.startsWith('data:image/jpeg')) throw new Error('encode'); return unb64(u.slice(u.indexOf(',') + 1)); };
-const addPhotos = async files => {
-  const ids = []; let bad = 0;
-  for (const f of files) try {
-    const u = URL.createObjectURL(f), im = new Image(); im.src = u; await im.decode();
+const readPhoto = async f => {
+  const u = URL.createObjectURL(f);
+  try {
+    const im = new Image(); im.src = u; await im.decode();
     const s = Math.min(1, 1800 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
     c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
     const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
-    URL.revokeObjectURL(u);
-    const b = await jpeg(c, .84), id = newId();
-    await put('photos', { id, data: b.buffer, sent: false }); ids.push(id);
-  } catch { bad++; }
+    const b = await jpeg(c, .84); c.width = 0; return b;
+  } finally { URL.revokeObjectURL(u); }
+};
+const storePhoto = async b => { const id = newId(); await put('photos', { id, data: b.buffer, sent: false }); return id; };
+const addPhotos = async files => {
+  const ids = []; let bad = 0;
+  for (const f of files) try { ids.push(await storePhoto(await readPhoto(f))); } catch { bad++; }
   if (bad) toast(bad === 1 ? 'One photo couldn’t be read' : `${bad} photos couldn’t be read`);
   return ids;
 };
@@ -108,23 +116,25 @@ document.querySelectorAll('dialog').forEach(d => { d.addEventListener('close', (
 let tab = 'look', landed = null, year = new Date().getFullYear(), when = '', kind = 'life', chosen = false, fresh = [], picked = null, filter = '';
 const WORK = /\b(papers?|publi\w+|seminars?|conferences?|workshops?|lectures?|class(es)?|students?|exams?|marking|marked|scripts?|syllabus|committees?|meetings?|college|university|department|semester|research|certificates?|courses?|faculty|webinars?|talks?|reports?|projects?|societ(y|ies)|refere\w+|review\w*|curriculum|notes|promotion|colleagues?|invigilat\w+|naac|swayam|fdp)\b/i;
 const press = (sel, attr, v) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', b.dataset[attr] === v));
-const draft = () => { try { localStorage.setItem('kept-draft', JSON.stringify({ text: $('line').value, who: $('who').value, when, kind, chosen, fresh })); } catch {} };
+const draft = () => { try { localStorage.setItem('kept-draft', JSON.stringify({ text: $('line').value, who: $('who').value, by: $('by').value, when, kind, chosen, fresh })); } catch {} };
 /* The one place where anything is added: a line for Life or Work, or time for an activity. */
 const drawAdd = () => {
   const n = new Date(), sport = kind === 'sport'; if (sport && when.length === 7) when += '-01';
   $('dayText').textContent = !when ? 'Today, ' + n.getDate() + ' ' + MON[n.getMonth()].slice(0, 3) : when.length === 7 ? 'Some time in ' + MON[+when.slice(5) - 1] : shortDate(when) + ' ' + when.slice(0, 4);
   $('today').hidden = !when; $('day').max = iso(); $('day').value = when.length === 10 ? when : when ? when + '-01' : iso();
   press('#compose [data-kind]', 'kind', kind); $('compose').className = kind; $('words').hidden = sport; $('log').hidden = !sport;
+  const own = kind === 'thought'; $('by').hidden = !own; $('who').hidden = own; $('line').maxLength = own ? 100000 : 2000; $('line').placeholder = own ? 'A quote, or a thought of your own' : 'What’s worth keeping?';
+  $('sayers').innerHTML = [...new Set(words().sort(byNew).map(e => e.by).filter(Boolean))].slice(0, 60).map(n => `<option value="${esc(n)}">`).join('');
   $('newPhotos').innerHTML = thumbs(fresh); paint($('newPhotos')); $('names').innerHTML = people().slice(0, 40).map(p => `<option value="${esc(p.name)}">`).join('');
 };
-$('who').oninput = () => draft();
+$('who').oninput = $('by').oninput = () => draft();
 /* everyone mentioned, most recent first: never ranked by how often */
 const people = () => { const by = new Map(); live().sort(byNew).forEach(e => e.who?.forEach(n => { const k = n.toLowerCase(); if (!by.has(k)) by.set(k, { name: n, es: [] }); by.get(k).es.push(e); })); return [...by.values()]; };
-const compose = k => { if (k) { kind = k; chosen = true; } else if (kind === 'sport') { kind = 'life'; chosen = false; } drawAdd(); if (kind === 'sport') drawLog(); if (!$('compose').open) $('compose').showModal(); $('compose').scrollTop = 0; if (kind !== 'sport') $('line').focus(); };
-$('plus').onclick = () => compose(tab === 'sport' ? 'sport' : '');
+const compose = k => { if (k) { kind = k; chosen = true; } else if (kind === 'sport' || (kind === 'thought' && !$('line').value && !fresh.length)) { kind = 'life'; chosen = false; } drawAdd(); if (kind === 'sport') drawLog(); if (!$('compose').open) $('compose').showModal(); $('compose').scrollTop = 0; if (kind !== 'sport') $('line').focus(); };
+$('plus').onclick = () => compose({ sport: 'sport', words: 'thought' }[tab] || '');
 $('cShut').onclick = () => $('compose').close();
 const row = (e, month) => { const sub = [e.type, e.role, e.org].filter(Boolean).join(', ');
-  return `<button class="row" data-open="${esc(e.id)}"><time><b>${D(e) || '–'}</b><span>${month || !D(e) ? MON[M(e)].slice(0, 3) : weekday(e.date)}</span></time><span><strong>${esc(title(e))}</strong><small>${dot(e)}<span>${e.kind === 'sport' ? esc((e.text ? ACT[e.sport] + ', ' : '') + sesSub(e)) : NAME[e.kind]}${e.cas ? (sub ? ', ' + esc(sub) : ', CAS') + (e.photos.length ? '' : ' <span class="bad">Proof missing</span>') : ''}${e.star ? '\u00a0★' : ''}</span></small></span>${e.photos[0] ? img(e.photos[0]) : '<span></span>'}</button>`; };
+  return `<button class="row" data-open="${esc(e.id)}"><time><b>${D(e) || '–'}</b><span>${month || !D(e) ? MON[M(e)].slice(0, 3) : weekday(e.date)}</span></time><span><strong>${esc(title(e))}</strong><small>${dot(e)}<span>${e.kind === 'thought' ? esc(headOf(e)) : e.kind === 'sport' ? esc((e.text ? ACT[e.sport] + ', ' : '') + sesSub(e)) : NAME[e.kind]}${e.cas ? (sub ? ', ' + esc(sub) : ', CAS') + (e.photos.length ? '' : ' <span class="bad">Proof missing</span>') : ''}${e.star ? '\u00a0★' : ''}</span></small></span>${e.photos[0] ? img(e.photos[0]) : '<span></span>'}</button>`; };
 const shot = e => `<button class="shot" data-open="${esc(e.id)}">${img(e.photos[0])}<span><small>${dot(e)}${D(e) ? weekday(e.date) + ' ' + shortDate(e.date) : MON[M(e)]}${e.star ? '\u00a0★' : ''}</small><strong>${esc(title(e))}</strong></span></button>`;
 $('line').oninput = () => { if (!chosen) { kind = WORK.test($('line').value) ? 'work' : 'life'; press('#compose [data-kind]', 'kind', kind); $('compose').className = kind; } draft(); };
 document.querySelectorAll('#compose [data-kind]').forEach(b => b.onclick = () => { kind = b.dataset.kind; chosen = true; drawAdd(); if (kind === 'sport') drawLog(); else $('line').focus(); draft(); });
@@ -138,12 +148,13 @@ $('keep').onclick = async () => {
   if (kind === 'sport') return $('log').requestSubmit();
   const text = $('line').value.trim(); if (saving) return; if (!text && !fresh.length) { $('line').focus(); return; }
   saving = true;
-  const e = clean({ id: newId(), kind, text, who: names($('who').value), date: when || iso(), photos: fresh, made: Date.now() });
+  const e = clean({ id: newId(), kind, text, ...(kind === 'thought' ? { by: $('by').value } : { who: names($('who').value) }), date: when || iso(), photos: fresh, made: Date.now() });
   try { await saveEntry(e); } catch { saving = false; return oops(); }
-  saving = false; $('line').value = $('who').value = ''; fresh = []; chosen = false; kind = 'life'; draft(); $('line').blur(); $('compose').close();
-  year = Y(e); month = null; only = ''; picked = landed = e.id; draw(); $('main').scrollTop = tab === 'look' ? 0 : $('main').scrollTop;
-  toast('Kept', ['Add details', () => openEntry(e.id)], ['Undo', async () => {
-    try { await saveEntry({ ...entries.get(e.id), deleted: true }); } catch { return oops(); } $('line').value = e.text; $('who').value = e.who.join(', '); fresh = e.photos; kind = e.kind; chosen = true; draw(); draft(); sync(); compose(e.kind); }]);
+  saving = false; $('line').value = $('who').value = $('by').value = ''; fresh = []; chosen = false; kind = 'life'; draft(); $('line').blur(); $('compose').close();
+  if (e.kind === 'thought') { $('wFind').value = ''; if (tab === 'words') draw(); else go('words'); $('main').scrollTop = 0; }
+  else { year = Y(e); month = null; only = ''; picked = landed = e.id; if (tab === 'words') go('look'); else draw(); if (tab === 'look') $('main').scrollTop = 0; }
+  toast('Kept', [e.kind === 'thought' ? 'Edit' : 'Add details', () => openEntry(e.id)], ['Undo', async () => {
+    try { await saveEntry({ ...entries.get(e.id), deleted: true }); } catch { return oops(); } $('line').value = e.text; $('who').value = e.who.join(', '); $('by').value = e.by || ''; fresh = e.photos; kind = e.kind; chosen = true; draw(); draft(); sync(); compose(e.kind); }]);
   navigator.storage?.persist?.().catch(() => {}); sync();
 };
 
@@ -179,6 +190,8 @@ const weight = e => 1 + (five(Y(e)).has(e.id) ? 2 : 0) + (e.star ? 2 : 0) + (e.p
 const draws = (xs, seed, n) => xs.map(e => [chance(seed + e.id) ** (1 / weight(e)), e]).sort((a, b) => b[0] - a[0]).slice(0, n).map(x => x[1]);
 const memory = () => { const t = iso(), xs = live().filter(e => daysAgo(e.date) > 6), same = xs.filter(e => D(e) && e.date.slice(8) === t.slice(8) && (e.date.slice(5) === t.slice(5) || daysAgo(e.date) > 27));
   const year = same.filter(e => e.date.slice(5) === t.slice(5)); return draws(year.length ? year : same.length ? same : xs, t, 1)[0] || null; };
+/* About one day in three it is a quote or a thought that comes back instead, but never in place of an anniversary. */
+const wordToday = m => { const t = iso(), xs = words().filter(e => daysAgo(e.date) > 6); if (!xs.length || (m && (D(m) && m.date.slice(5) === t.slice(5) || chance('w' + t) > .34))) return null; return draws(xs, 'w' + t, 1)[0]; };
 /* A year keeps its own page: a name, five defining moments, and a letter to open the next December. */
 const yid = y => 'year-' + y, yearDoc = y => { const d = entries.get(yid(y)); return d && !d.deleted ? d : null; };
 const five = y => new Set((yearDoc(y)?.five || []).filter(id => entries.get(id) && !entries.get(id).deleted));
@@ -197,8 +210,9 @@ const drawLook = () => {
   const key = (k, t) => `<button class="${k}" data-only="${k}" aria-pressed="${only === k}"><i class="dot ${k}"></i>${t}</button>`;
   $('hero').innerHTML = n ? `<p class="name">${esc(doc?.name || 'Your ' + year)}</p><div class="key">${key('life', 'Life')}${key('work', 'Work')}${sp ? key('sport', 'Activity') : ''}</div>` : `<p class="start">What will you remember from ${year}?</p><p class="soft">Tap a month below, or the plus button, and keep the first thing that comes to mind.</p>`;
   if (month != null && !by[month].length) month = null;
-  const mail = yearDoc(now.getFullYear() - 1); today = memory();
+  const mail = yearDoc(now.getFullYear() - 1), word = wordToday(today = memory());
   $('memo').innerHTML = mail?.letter && !mail.read && opened(mail && now.getFullYear() - 1) ? `<button class="memo glass" data-letter="${now.getFullYear() - 1}"><i class="seal">${ic('mail')}</i><span><small>From you, a year ago</small><strong>Your letter is ready to open</strong></span>${ic('right')}</button>`
+    : word ? `<button class="memo glass thought" data-word="${esc(word.id)}"><i>${ic('quote')}</i><span><small>${esc(headOf(word))}</small><strong>${esc(title(word))}</strong></span>${ic('right')}</button>`
     : today ? `<button class="memo glass ${today.kind}" data-open="${esc(today.id)}">${today.photos[0] ? img(today.photos[0]) : '<i></i>'}<span><small>Remember this? ${cap(since(today.date))}</small><strong>${esc(title(today))}</strong></span>${ic('right')}</button>` : ''; paint($('memo'));
   if (!es.some(e => e.id === picked)) picked = null;
   // Tiles are as large as the fullest month allows. A very full year goes two abreast.
@@ -287,6 +301,7 @@ const page = (cls, body) => ({ html: `<div class="slide say ${cls}">${body}</div
 const askable = e => daysAgo(e.date) >= 60 && !(e.later?.length && daysAgo(e.later.at(-1).at) < 180);
 const question = e => e.kind === 'work' ? 'What did this lead to?' : 'What do you remember most now?';
 const leaf = e => ({ e, html: `<div class="slide ${e.kind}">${e.photos[0] ? img(e.photos[0], title(e)) : ''}<div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong>${e.kind === 'sport' && sesSub(e) ? `<p>${esc(sesSub(e))}</p>` : ''}${[e.role, e.org].some(Boolean) ? `<p>${esc([e.role, e.org].filter(Boolean).join(', '))}</p>` : ''}${e.who?.length ? `<p>With ${esc(and(e.who))}</p>` : ''}${e.note || e.later?.length ? `<div class="story" tabindex="0">${e.note ? `<p>${esc(e.note)}</p>` : ''}${(e.later || []).map(l => `<p class="then"><b>${MON[+l.at.slice(5, 7) - 1]} ${l.at.slice(0, 4)}</b>${esc(l.text)}</p>`).join('')}</div>` : ''}<em>${cap(since(e.date))}</em>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${img(p)}</button>`).join('')}</div>` : ''}${askable(e) ? `<button class="askb" data-ask>${question(e)}</button>` : ''}</div></div>` });
+const wordLeaf = e => ({ e, html: `<div class="slide thought">${e.photos[0] ? img(e.photos[0], headOf(e)) : ''}<div><small>${dot(e)}${esc(fullDate(e.date))}</small><strong>${esc(headOf(e))}</strong><div class="story" tabindex="0"><p>${esc(e.text)}</p></div>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${img(p)}</button>`).join('')}</div>` : ''}</div></div>` });
 const ask = (e, then) => {
   const d = $('ask'); d.className = e.kind; d.innerHTML = `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><button class="go" id="aKeep">Keep</button></div><p class="soft">${esc(title(e))}, ${since(e.date)}</p><label for="aText" class="big">${question(e)}</label><textarea id="aText" rows="5" maxlength="4000" placeholder="A line is enough"></textarea>`;
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) return d.close(); const t = $('aText').value.trim(); if (!t) return $('aText').focus(); b.disabled = true;
@@ -300,7 +315,7 @@ const reel = (items, start = 0, other) => {
     <div class="over t"><button class="rnd" data-x aria-label="Close">${ic('x')}</button><span>${other ? `<button data-other>${other[0]}</button>` : ''}<button class="rnd" data-star aria-label="Highlight">${ic('star')}</button><button data-edit>Edit</button></span></div>
     <div class="over b"${items.length < 2 ? ' hidden' : ''}><button class="rnd" data-by="-1" aria-label="Previous">${ic('left')}</button><button class="rnd" data-by="1" aria-label="Next">${ic('right')}</button></div>`;
   const r = d.querySelector('.reel'), q = s => d.querySelector(s), here = () => entries.get(items[at]?.e?.id);
-  const starred = () => { const e = here(); q('[data-star]').hidden = q('[data-edit]').hidden = !e; if (e) q('[data-star]').setAttribute('aria-pressed', e.star); };
+  const starred = () => { const e = here(); q('[data-edit]').hidden = !e; q('[data-star]').hidden = !e || e.kind === 'thought'; if (e) q('[data-star]').setAttribute('aria-pressed', e.star); };
   const settle = () => { const i = Math.round(r.scrollLeft / r.clientWidth); q('[data-by="-1"]').disabled = i < 1; q('[data-by="1"]').disabled = i >= items.length - 1; if (i === at) return; at = i;
     d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; for (let k = i - 1; k <= i + 2; k++) if (r.children[k] && !r.children[k].dataset.on) { r.children[k].dataset.on = 1; paint(r.children[k]); } r.children[i].classList.add('seen'); starred(); };
   const move = n => r.scrollTo({ left: (at + n) * r.clientWidth, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
@@ -365,7 +380,7 @@ const TYPES = ['Seminar or conference attended', 'Talk or paper presented', 'Cou
 const LEVELS = ['College', 'University', 'State', 'Regional', 'National', 'International'];
 const opts = (xs, v) => ['', ...xs, ...(v && !xs.includes(v) ? [v] : [])].map(x => `<option value="${esc(x)}"${x === v ? ' selected' : ''}>${esc(x || 'Choose')}</option>`).join('');
 const openEntry = id => {
-  const e = entries.get(id); if (!e) return; if (e.kind === 'sport') return openSession(e); const d = $('entry'); let ph = [...e.photos], k = e.kind;
+  const e = entries.get(id); if (!e) return; if (e.kind === 'sport') return openSession(e); if (e.kind === 'thought') return openWord(e); const d = $('entry'); let ph = [...e.photos], k = e.kind;
   d.innerHTML = `<form><div class="bar" style="margin-bottom:-8px"><button type="button" data-x>Cancel</button><b>Entry</b><button>Save</button></div>
   <label for="eText" class="hide">What happened</label><textarea id="eText" rows="2" maxlength="2000" placeholder="What happened">${esc(e.text)}</textarea>
   <div class="seg" role="group" aria-label="Section"><button type="button" data-k="life">Life</button><button type="button" data-k="work">Work</button></div>
@@ -374,7 +389,7 @@ const openEntry = id => {
   <div class="cells"><label for="eStar">Highlight of the year<input type="checkbox" id="eStar"${e.star ? ' checked' : ''}></label><label for="eCas" id="casTick">Counts for CAS<input type="checkbox" id="eCas"${e.cas ? ' checked' : ''}></label></div>
   <div class="cells" id="casBox"><label for="eType">Type<select id="eType">${opts(TYPES, e.type)}</select></label><label for="eRole">Your role<input id="eRole" maxlength="200" placeholder="Speaker, member…" value="${esc(e.role)}"></label><label for="eOrg">Organiser<input id="eOrg" maxlength="200" placeholder="Name or place" value="${esc(e.org)}"></label><label for="eLevel">Level<select id="eLevel">${opts(LEVELS, e.level)}</select></label></div>
   <div class="cells"><label for="eWho">People<input id="eWho" maxlength="300" autocapitalize="words" list="names" placeholder="Who was part of it?" value="${esc((e.who || []).join(', '))}"></label></div>
-  <label for="eNote" class="hide">More to remember</label><textarea id="eNote" rows="3" maxlength="10000" placeholder="Why it mattered">${esc(e.note)}</textarea>
+  <label for="eNote" class="hide">More to remember</label><textarea id="eNote" rows="3" maxlength="100000" placeholder="Why it mattered">${esc(e.note)}</textarea>
   ${(e.later || []).map((l, i) => `<label for="eL${i}" class="laterl">Looking back, ${fullDate(l.at)}<textarea id="eL${i}" data-l="${i}" rows="2" maxlength="4000">${esc(l.text)}</textarea></label>`).join('')}
   <button type="button" id="eDel">Delete entry</button></form>`;
   const shape = () => { d.querySelectorAll('[data-k]').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === k)); $('casTick').style.display = k === 'work' ? '' : 'none'; const c = k === 'work' && $('eCas').checked; $('casBox').hidden = !c; $('ePicText').textContent = c && !ph.length ? 'Photograph the certificate' : 'Add photos'; $('ePh').innerHTML = thumbs(ph); paint($('ePh')); };
@@ -389,6 +404,37 @@ const openEntry = id => {
     if (!isDate(dt)) return; if (end && (only || end <= dt)) { if (end < dt && !only) return toast('The end date is before the start'); end = ''; }
     try { await saveEntry({ ...entries.get(id), kind: k, text: $('eText').value.trim(), date: only ? dt.slice(0, 7) : dt, end, star: $('eStar').checked, cas: k === 'work' && $('eCas').checked, type: $('eType').value, role: $('eRole').value.trim(), org: $('eOrg').value.trim(), level: $('eLevel').value, note: $('eNote').value.trim(), photos: ph, who: names($('eWho').value), later: (e.later || []).map((l, i) => ({ at: l.at, text: $('eL' + i).value.trim() })).filter(l => l.text) }); } catch { return oops(); }
     d.close(); draw(); sync();
+  };
+  d.showModal(); d.scrollTop = 0;
+};
+
+/* ---------- quotes and thoughts ---------- */
+const drawWords = () => {
+  const q = $('wFind').value.trim().toLowerCase(), every = words(), es = every.filter(e => !q || (headOf(e) + ' ' + e.text).toLowerCase().includes(q)).sort(byNew);
+  $('wTop').hidden = !every.length;
+  $('wList').innerHTML = es.length ? es.map(e => `<button class="word" data-word="${esc(e.id)}"><h2>${esc(headOf(e))}</h2>${e.text ? `<p>${esc(e.text)}</p>` : ''}${e.photos[0] ? img(e.photos[0]) : ''}<small>${esc(fullDate(e.date))}</small></button>`).join('')
+    : every.length ? '<div class="none"><b>No matches</b>Try another word.</div>'
+    : '<p class="start">Words worth coming back to</p><p class="soft">Keep a quote or a thought of your own with the plus button. A quote is headed by whoever said it. Your own go under Thoughts.</p><button class="glass" data-journal>Bring in from Apple Journal</button>';
+  paint($('wList'));
+};
+$('wFind').oninput = drawWords;
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-word]'); if (!b) return; const id = b.dataset.word, ids = b.closest('#wList') ? [...$('wList').querySelectorAll('[data-word]')].map(x => x.dataset.word) : words().sort(byNew).map(e => e.id); reel(ids.map(i => wordLeaf(entries.get(i))), Math.max(0, ids.indexOf(id))); });
+const openWord = e => {
+  const id = e.id, d = $('entry'); let ph = [...e.photos];
+  d.innerHTML = `<form autocomplete="off"><div class="bar" style="margin-bottom:-8px"><button type="button" data-x>Cancel</button><b>Edit</b><button>Save</button></div>
+  <label for="wText" class="hide">Quote or thought</label><textarea id="wText" rows="8" maxlength="100000" placeholder="A quote, or a thought of your own">${esc(e.text)}</textarea>
+  <div class="cells"><label for="wBy">Who said it<input id="wBy" maxlength="200" autocapitalize="words" list="sayers" placeholder="Empty if it’s yours" value="${esc(e.by)}"></label><label for="wDate">Date<input type="date" id="wDate" required value="${e.date.length === 7 ? e.date + '-01' : e.date}"></label></div>
+  <div class="thumbs" id="wPh"></div><label class="addp" for="wPics">${ic('photo')}Add photos</label><input type="file" id="wPics" accept="image/*" multiple class="hide">
+  <button type="button" id="wDel" class="text bad">Delete</button></form>`;
+  const pics = () => { $('wPh').innerHTML = thumbs(ph); paint($('wPh')); }; pics();
+  $('wPics').onchange = async () => { const f = [...$('wPics').files]; $('wPics').value = ''; ph.push(...await addPhotos(f)); pics(); };
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return;
+    if ('x' in b.dataset) d.close(); else if (b.dataset.rm != null) { ph.splice(+b.dataset.rm, 1); pics(); }
+    else if (b.id === 'wDel') { const mark = async del => { try { await saveEntry({ ...entries.get(id), deleted: del }); } catch { return oops(); } draw(); sync(); }; d.close(); await mark(true); toast('Deleted', ['Undo', () => mark(false)]); } };
+  d.querySelector('form').onsubmit = async ev => {
+    ev.preventDefault(); const text = $('wText').value.trim(), dt = $('wDate').value; if (!text && !ph.length) return toast('There’s nothing here to keep'); if (!isDate(dt)) return;
+    const date = e.date.length === 7 && dt === e.date + '-01' ? e.date : dt; // a month without a day stays that way unless changed
+    try { await saveEntry({ ...entries.get(id), text, by: $('wBy').value.replace(/\s+/g, ' ').trim(), date, photos: ph }); } catch { return oops(); } d.close(); draw(); sync();
   };
   d.showModal(); d.scrollTop = 0;
 };
@@ -454,6 +500,9 @@ const openSession = e => {
 
 /* ---------- automatic backup to a private GitHub repository ---------- */
 class Stop extends Error {}
+/* GitHub allows about 80 writes a minute. A large batch, such as an import, is spaced out to stay under it. */
+let writes = [];
+const pace = async () => { const t = Date.now(); writes = writes.filter(w => t - w < 60000); if (writes.length > 30) await new Promise(r => setTimeout(r, Math.max(0, 850 - (t - writes.at(-1))))); writes.push(Date.now()); };
 let state = '', busy = false, again = false, retry;
 const api = async (path, o = {}, c = conf) => {
   let r; try { r = await fetch(`https://api.github.com/repos/${c.owner}/${c.repo}${path}`, { cache: 'no-store', ...o, headers: { Authorization: 'Bearer ' + c.key, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } }); }
@@ -467,7 +516,7 @@ const api = async (path, o = {}, c = conf) => {
 const b64 = blob => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result.slice(f.result.indexOf(',') + 1)); f.onerror = no; f.readAsDataURL(blob); });
 const unb64 = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
 const send = async (path, blob, sha, msg, c = conf) => {
-  const content = await b64(blob);
+  const content = await b64(blob); await pace();
   for (let i = 0; i < 3; i++) {
     const r = await api('/contents/' + path, { method: 'PUT', body: JSON.stringify({ message: msg, content, ...(sha ? { sha } : {}) }) }, c);
     if (r.ok) return (await r.json()).content.sha;
@@ -494,7 +543,7 @@ const sync = async () => {
       }
     } while (again);
     state = ''; last = Date.now(); await put('meta', last, 'last'); await put('meta', conf, 'conf');
-  } catch (x) { state = x instanceof Stop ? x.message : 'later'; if (['slow', 'later', 'offline'].includes(state)) retry = setTimeout(sync, 90000); }
+  } catch (x) { state = x instanceof Stop ? x.message : 'later'; if (['slow', 'later', 'offline'].includes(state)) retry = setTimeout(sync, state === 'slow' ? 300000 : 90000); }
   busy = false; drawStatus();
 };
 const WHY = { offline: 'You’re offline. Backup continues when you’re connected.', key: 'GitHub no longer accepts the access key. It may have expired. Paste a new one below.', rights: 'The access key can’t write to this repository. It needs “Contents: Read and write”.', gone: 'The repository can’t be found with this key. Check both names, and that the key includes this repository.', slow: 'GitHub asked for a short pause. Backup will continue by itself while the app is open.', later: 'GitHub didn’t respond. Backup will be tried again.', public: 'That repository is public, so anyone could read your journal. Make it private in its GitHub settings, then connect again.' };
@@ -532,6 +581,7 @@ const openBackup = () => {
   <button class="go" id="cGo">${conf ? 'Check and back up now' : 'Connect'}</button></form>
   <p class="note" style="margin-top:10px">If the repository already holds a journal, it’s restored to this phone.</p>
   <h2>A copy in Files</h2><p class="note">One file with everything, photos included.</p><div class="acts"><button id="mk">Save a copy</button><label for="rd" class="up">Restore a copy</label><input type="file" id="rd" class="hide"></div>
+  <h2>Apple Journal</h2><p class="note">Bring in entries you exported from Apple’s Journal app.</p><div class="acts"><button class="up" data-journal>Bring in entries</button></div>
   ${gone.length ? `<h2>Deleted</h2><p class="note" style="margin-bottom:10px">Tap to bring one back. Deleted entries also stay in your backup.</p><div class="cells">${gone.map(e => row(e, true).replace('data-open', 'data-back')).join('')}</div>` : ''}`;
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) d.close(); else if (b.dataset.back) { try { await saveEntry({ ...entries.get(b.dataset.back), deleted: false }); } catch { return oops(); } b.remove(); draw(); sync(); toast('Brought back'); } };
   $('conn').onsubmit = async ev => {
@@ -545,7 +595,7 @@ const openBackup = () => {
       if (conf && (conf.owner !== c.owner || conf.repo !== c.repo)) { for (const e of entries.values()) { e.dirty = true; delete e.sha; await put('entries', e); } for (const id of await run('photos', 'readonly', o => o.getAllKeys())) { const p = await get('photos', id); p.sent = false; await put('photos', p); } }
       n = await pull(c, tell); conf = c; await put('meta', conf, 'conf'); state = '';
     } catch (x) { busy = false; $('cGo').disabled = false; draw(); return tell(WHY[x instanceof Stop ? x.message : 'later']); }
-    busy = false; if (n && kept().length) year = Math.max(...kept().map(Y)); draw(); await sync(); if (d.open) { d.close(); openBackup(); } if (n) toast(`${n} ${n === 1 ? 'entry' : 'entries'} restored`);
+    busy = false; if (n && dated().length) year = Math.max(...dated().map(Y)); draw(); await sync(); if (d.open) { d.close(); openBackup(); } if (n) toast(`${n} ${n === 1 ? 'entry' : 'entries'} restored`);
   };
   $('mk').onclick = async () => {
     $('mk').disabled = true; const parts = ['{"kept":1}\n']; // one record per line, so a large journal never has to fit in one string
@@ -568,6 +618,123 @@ const openBackup = () => {
   if (!d.open) d.showModal(); d.scrollTop = 0;
 };
 $('status').onclick = openBackup;
+
+/* ---------- bringing in Apple Journal ---------- */
+/* Reads only the list at the end of the ZIP, then one file at a time, so a journal full of videos never has to fit in memory. */
+const openZip = async file => {
+  const view = async (a, b) => new DataView(await file.slice(a, b).arrayBuffer()), U = (v, i) => v.getUint32(i, true), H = (v, i) => v.getUint16(i, true), L = (v, i) => Number(v.getBigUint64(i, true));
+  const base = Math.max(0, file.size - 65557), tail = await view(base, file.size); let i = tail.byteLength - 22; while (i >= 0 && U(tail, i) !== 0x06054b50) i--; if (i < 0) throw new Error('zip');
+  let count = H(tail, i + 10), size = U(tail, i + 12), at = U(tail, i + 16);
+  if (i >= 20 && U(tail, i - 20) === 0x07064b50) { const e = L(tail, i - 12), z = await view(e, e + 56); if (U(z, 0) !== 0x06064b50) throw new Error('zip'); count = L(z, 32); size = L(z, 40); at = L(z, 48); } // very large files
+  const v = await view(at, at + size), td = new TextDecoder(), files = new Map();
+  for (let p = 0, k = 0; k < count && p + 46 <= v.byteLength && U(v, p) === 0x02014b50; k++) {
+    const n = H(v, p + 28), x = H(v, p + 30), f = { how: H(v, p + 10), packed: U(v, p + 20), full: U(v, p + 24), at: U(v, p + 42) };
+    for (let q = p + 46 + n, end = q + x; q + 4 <= end; q += 4 + H(v, q + 2)) if (H(v, q) === 1) { let o = q + 4; if (f.full === 0xffffffff) { f.full = L(v, o); o += 8; } if (f.packed === 0xffffffff) { f.packed = L(v, o); o += 8; } if (f.at === 0xffffffff) f.at = L(v, o); }
+    const name = td.decode(new Uint8Array(v.buffer, p + 46, n)).normalize('NFC'); if (!name.endsWith('/') && !name.startsWith('__MACOSX/')) files.set(name, f); p += 46 + n + x + H(v, p + 32);
+  }
+  return { names: [...files.keys()], read: async name => {
+    const f = files.get(name), h = await view(f.at, f.at + 30); if (U(h, 0) !== 0x04034b50) throw new Error('zip'); const from = f.at + 30 + H(h, 26) + H(h, 28), raw = file.slice(from, from + f.packed);
+    if (f.how === 0) return raw; if (f.how !== 8) throw new Error('zip'); return new Response(raw.stream().pipeThrough(new DecompressionStream('deflate-raw'))).blob();
+  } };
+};
+/* Text as it reads on the page: each paragraph on its own line, an empty one as a gap. */
+const BLOCK = /^(P|DIV|LI|BLOCKQUOTE|UL|OL|H[1-6])$/;
+const plain = root => {
+  let out = ''; const nl = () => { if (out && !out.endsWith('\n')) out += '\n'; };
+  const walk = n => { for (const c of n.childNodes) { if (c.nodeType === 3) out += c.data.replace(/[\s\u00a0]+/g, ' '); else if (c.nodeType !== 1 || /^(STYLE|SCRIPT)$/.test(c.tagName) || c.classList.contains('assetGrid') || c.classList.contains('title')) continue; else if (c.tagName === 'BR') out += '\n'; else if (BLOCK.test(c.tagName)) { nl(); const was = out.length; if (c.tagName === 'LI') out += '• '; walk(c); if (c.tagName === 'P' && was === out.length) continue; nl(); } else walk(c); } };
+  walk(root); return out.split('\n').map(l => l.replace(/ +/g, ' ').trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+};
+/* The page's own heading gives the day; the file name is the fallback, and settles it when the two are far apart. */
+const pageDate = (head, name) => {
+  const byName = (name.match(/^\d{4}-\d\d-\d\d/) || [''])[0], t = head.toLowerCase(), y = +(t.match(/\b(?:19|20)\d\d\b/) || [0])[0], m = MON.findIndex(x => new RegExp('\\b' + x.slice(0, 3).toLowerCase() + '(' + x.slice(3).toLowerCase() + ')?\\b').test(t)), d = +(t.replace(/\b\d{4}\b/, '').match(/\b\d{1,2}\b/) || [0])[0];
+  const byHead = y && m >= 0 && d ? `${y}-${pad(m + 1)}-${pad(d)}` : ''; if (!isDate(byHead)) return isDate(byName) ? byName : ''; if (!isDate(byName)) return byHead;
+  return Math.abs(Date.parse(byHead) - Date.parse(byName)) <= 2 * 864e5 ? byHead : byName;
+};
+const lineOf = s => { const l = s.split('\n').find(x => x.trim()) || ''; if (l.length <= 90) return l; const stop = l.slice(0, 90).search(/[.!?।](?=\s[^.!?।]*$)/); return stop > 15 ? l.slice(0, stop + 1) : l.slice(0, 85).replace(/\s+\S*$/, '') + '…'; };
+/* A last line such as “— Rumi” names whoever said it. */
+const saidBy = s => { const m = s.match(/^([\s\S]+?)(?:\n+|\s+(?=[—–―]))[ \t]*[—–―~-]+ ?([^\n—–―]{2,60})$/); return m && !/[.!?]$/.test(m[2]) && m[2].split(' ').length <= 8 ? [m[1].trim(), m[2].trim()] : [s, '']; };
+const mark = s => { let a = 0xdeadbeef, b = 0x41c6ce57; for (const c of s) { const k = c.codePointAt(0); a = Math.imul(a ^ k, 2654435761); b = Math.imul(b ^ k, 1597334677); } return [a, b].map(x => ((x ^ x >>> 15) >>> 0).toString(36)).join(''); };
+const PIC = /\.(heic|heif|jpe?g|png|gif|webp|avif|tiff?)$/i;
+const readJournal = async (zip, tell) => {
+  const pages = zip.names.filter(n => /(^|\/)Entries\/[^/]+\.html?$/i.test(n)), res = new Map(zip.names.filter(n => /(^|\/)Resources\//i.test(n)).map(n => [n.split('/').pop(), n])), out = [], seen = new Set(), left = { video: 0, sound: 0, odd: 0 };
+  if (!pages.length) throw new Error('pages');
+  for (const [i, path] of pages.entries()) {
+    if (i % 10 === 0) { tell(i, pages.length); await new Promise(r => setTimeout(r)); }
+    const doc = new DOMParser().parseFromString(await (await zip.read(path)).text(), 'text/html'), q = s => doc.querySelector(s);
+    const date = pageDate(q('.pageHeader')?.textContent || '', path.split('/').pop()); if (!date) { left.odd++; continue; }
+    const head = (q('.title')?.textContent || '').replace(/[\s\u00a0]+/g, ' ').trim(); let body = [...doc.querySelectorAll('.bodyText')].filter(b => !b.parentElement.closest('.bodyText')).map(plain).filter(Boolean).join('\n\n');
+    if (!q('.bodyText')) { doc.querySelectorAll('.pageHeader').forEach(x => x.remove()); body = plain(doc.body); }
+    const pics = [], places = [];
+    for (const g of doc.querySelectorAll('.assetGrid')) for (const a of g.querySelector('.gridItem') ? g.querySelectorAll('.gridItem') : [g]) {
+      const type = (a.className.match(/assetType_(\w+)/) || [])[1] || '';
+      if (a.querySelector('video') || type === 'video') { left.video++; continue; } if (a.querySelector('audio') || type === 'audio') { left.sound++; continue; }
+      if (/map/i.test(type)) { const p = a.querySelector('.gridItemOverlayFooter')?.textContent.replace(/\s+/g, ' ').trim(); if (p) places.push(p); continue; }
+      if (type && !/photo/i.test(type)) continue; // workouts, music, moods and links are pictures Journal drew, not the person's own
+      const src = (a.querySelector('img.asset_image') || a.querySelector('img'))?.getAttribute('src') || ''; let f = src.split('/').pop(); try { f = decodeURIComponent(f); } catch {} f = res.get(f.normalize('NFC')); if (f && PIC.test(f)) pics.push(f);
+    }
+    if (!head && !body && !pics.length && !places.length) continue;
+    const key = date + '|' + head + '|' + body + '|' + pics.map(p => p.split('/').pop()).join(), id0 = `aj-${date.replaceAll('-', '')}-${mark(key)}`; let id = id0; for (let k = 2; seen.has(id); k++) id = id0 + '-' + k; seen.add(id);
+    const [said, by] = saidBy(body), line = head || lineOf(body) || places[0] || '';
+    out.push({ id, date, head, body, places, pics, line, said, by, to: !pics.length && body && (by || /^["“‘«]/.test(body) || (!head && body.length <= 280)) ? 'thought' : WORK.test(line) ? 'work' : 'life' });
+  }
+  tell(pages.length, pages.length); return { es: out.sort((a, b) => b.date.localeCompare(a.date)), left };
+};
+/* The bytes say what a picture is: Journal often saves HEIC under a .jpeg name. */
+const picture = async (zip, name) => { const b = await zip.read(name), h = new Uint8Array(await b.slice(0, 12).arrayBuffer()), box = String.fromCharCode(...h.slice(4, 8)); return new Blob([b], { type: box === 'ftyp' ? 'image/heic' : h[0] === 0xff ? 'image/jpeg' : h[0] === 0x89 ? 'image/png' : h[0] === 0x47 ? 'image/gif' : 'image/webp' }); };
+const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
+const openJournal = () => {
+  const d = $('journal'); let zip, found, stop = false, working = false, eye;
+  const top = (b, go = '') => `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><b>${b}</b>${go || '<span style="width:46px"></span>'}</div>`;
+  const start = (bad = '') => { d.innerHTML = `${top('')}<p class="big">Bring in your Apple Journal</p>${bad ? `<p class="bad">${bad}</p>` : ''}<ol class="soft"><li>On your iPhone, open Settings, Apps, Journal.</li><li>Tap Export All Journal Entries, then Export, and save the ZIP to Files.</li><li>Choose that ZIP here.</li></ol><label class="addp" for="jf">Choose the ZIP</label><input type="file" id="jf" accept=".zip,application/zip" class="hide"><p class="note">You’ll see every entry before anything is added. The file is read on your phone. What you bring in is then backed up to your private GitHub repository, like everything in Kept.</p>`;
+    $('jf').onchange = async () => { const f = $('jf').files[0]; if (!f) return; wait('Reading your journal'); try { zip = await openZip(f); found = await readJournal(zip, tell); if (d.open) choose(); } catch (x) { if (d.open) start(x.message === 'pages' ? 'There are no Journal entries in that file. Choose the ZIP called AppleJournalEntries.' : 'That file couldn’t be read. Choose the ZIP that Journal exported, without unpacking it.'); } }; };
+  const wait = t => { d.innerHTML = `${top('')}<p class="big">${t}</p><div class="wait"><i></i></div><p class="soft" id="jt"></p>`; d.scrollTop = 0; };
+  const tell = (n, all) => { const i = d.querySelector('.wait i'); if (i) { i.style.width = n / all * 100 + '%'; $('jt').textContent = `${n} of ${all}`; } };
+  const fresh = () => found.es.filter(e => !entries.get(e.id) || entries.get(e.id).deleted);
+  const seg = (on, all) => `<div class="seg4" role="group" aria-label="${all ? 'Set every entry to' : 'Where it goes'}">${[['life', 'Life'], ['work', 'Work'], ['thought', 'Words'], ['skip', 'Skip']].map(([k, t]) => `<button data-to="${k}" aria-pressed="${on === k}">${t}</button>`).join('')}</div>`;
+  const field = e => e.to === 'skip' ? '' : e.to === 'thought' ? `<label>Who said it<input data-f="by" maxlength="200" autocapitalize="words" placeholder="Empty if it’s yours" value="${esc(e.by)}"></label>` : `<label>In one line<input data-f="line" maxlength="2000" placeholder="What happened" value="${esc(e.line)}"></label>`;
+  const tally = () => { const n = fresh().filter(e => e.to !== 'skip').length, b = d.querySelector('[data-in]'); if (b) { b.textContent = `Bring in ${n}`; b.disabled = !n; } };
+  const choose = () => {
+    const es = fresh(), had = found.es.length - es.length; if (!es.length) { d.innerHTML = `${top('')}<p class="big">${had ? 'It’s all here already' : 'No entries found'}</p><p class="soft">${had ? 'Every entry in that file is already in Kept.' : 'That file has no entries Kept can read.'}</p>`; return; }
+    d.innerHTML = `${top('', '<button class="go" data-in></button>')}<p class="big">${count(es.length, 'entry', 'entries')} to look over</p><p class="soft">Kept has guessed where each one belongs. Change any of them, or skip it. A memory shows as one line, with the full text kept inside it.${had ? ` ${count(had, 'entry is', 'entries are')} already in Kept, so ${had === 1 ? 'it isn’t' : 'they aren’t'} listed.` : ''}</p>
+    <div class="allto"><span>Set all</span>${seg('', true)}</div>
+    ${es.map(e => `<div class="jr ${e.to}" data-j="${esc(e.id)}"><div class="jt"><div><small>${esc(fullDate(e.date))}${e.pics.length ? ', ' + count(e.pics.length, 'photo') : ''}</small><p>${esc([e.head, e.body].filter(Boolean).join('\n') || e.places.join(', ') || 'Photos only')}</p></div>${e.pics.length ? '<canvas width="192" height="192" aria-hidden="true"></canvas>' : ''}</div>${seg(e.to)}<div class="jf">${field(e)}</div></div>`).join('')}`;
+    d.scrollTop = 0; tally(); let line = Promise.resolve(); eye?.disconnect();
+    eye = new IntersectionObserver(xs => xs.forEach(x => { if (!x.isIntersecting) return; const c = x.target, e = es.find(v => v.id === c.closest('[data-j]').dataset.j); eye.unobserve(c);
+      line = line.then(async () => { if (!c.isConnected || working) return; const u = URL.createObjectURL(await picture(zip, e.pics[0])); try { const im = new Image(); im.src = u; await im.decode(); const k = Math.max(192 / im.naturalWidth, 192 / im.naturalHeight), w = im.naturalWidth * k, h = im.naturalHeight * k; c.getContext('2d').drawImage(im, (192 - w) / 2, (192 - h) / 2, w, h); } finally { URL.revokeObjectURL(u); } }).catch(() => {}); }), { root: d, rootMargin: '300px' });
+    d.querySelectorAll('.jt canvas').forEach(c => eye.observe(c));
+  };
+  const place = (box, e) => { box.className = 'jr ' + e.to; box.querySelectorAll('[data-to]').forEach(b => b.setAttribute('aria-pressed', b.dataset.to === e.to)); box.querySelector('.jf').innerHTML = field(e); };
+  const bring = async () => {
+    const es = fresh().filter(e => e.to !== 'skip'), done = []; let bad = 0, full = false; const days = new Set(); working = true; eye?.disconnect(); wait('Bringing them in');
+    for (const [i, e] of es.entries()) {
+      if (stop) break; tell(i, es.length); const photos = [], was = entries.get(e.id);
+      try {
+        for (const p of e.pics) { let b; try { b = await readPhoto(await picture(zip, p)); } catch { bad++; days.add(fullDate(e.date)); continue; } photos.push(await storePhoto(b)); }
+        const there = e.places.length ? 'At ' + e.places.join(', ') : '', o = e.to === 'thought' ? { text: [e.head, e.by && e.said !== e.body ? e.said : e.body, !e.head && !e.body ? there : ''].filter(Boolean).join('\n\n'), by: e.by } : { text: e.line.trim(), note: [e.body !== e.line.trim() ? e.body : '', e.head && e.head !== e.line.trim() ? e.head : '', there !== 'At ' + e.line ? there : ''].filter(Boolean).join('\n\n') };
+        const n = clean({ ...o, id: e.id, kind: e.to, date: e.date, photos, made: Date.now() - i, updated: was?.updated }); if (was?.sha) n.sha = was.sha; await saveEntry(n); done.push([n.id, was]);
+      } catch { full = true; for (const p of photos) await run('photos', 'readwrite', o => o.delete(p)).catch(() => {}); break; }
+    }
+    working = false; const w = done.filter(([id]) => entries.get(id).kind === 'thought').length, m = done.length - w, l = found.left;
+    const notes = [full && 'Your phone ran out of space, so the rest weren’t added. Free some up and choose the same ZIP again to carry on.', stop && !full && 'You stopped before the end. Choose the same ZIP again to carry on.', bad && `${count(bad, 'photo')} couldn’t be read, from ${days.size > 5 ? [...days].slice(0, 5).join(', ') + ' and other days' : and([...days])}. You can add ${bad === 1 ? 'it' : 'them'} by hand with Edit.`, l.odd && `${count(l.odd, 'page')} had no date and ${l.odd === 1 ? 'was' : 'were'} left out.`, (l.video || l.sound) && `The export has ${[l.video && count(l.video, 'video'), l.sound && count(l.sound, 'recording')].filter(Boolean).join(' and ')}. Kept can’t hold those, so keep them in Journal.`].filter(Boolean);
+    if (!d.open) d.showModal();
+    d.innerHTML = `${top('')}<p class="big">${done.length ? `${count(done.length, 'entry is', 'entries are')} in Kept` : 'Nothing was added'}</p><p class="soft">${[m && count(m, 'memory', 'memories'), w && `${w} in Words`].filter(Boolean).join(', ')}</p>${notes.map(n => `<p class="note">${n}</p>`).join('')}<div class="acts" style="margin-top:26px"><button class="go" data-x>Done</button>${done.length ? '<button data-undo>Undo</button>' : ''}</div>`;
+    d.undo = async () => { for (const [id, was] of done) { const e = entries.get(id); if (!e) continue;
+      if (busy || e.sha || was) await saveEntry({ ...e, deleted: true }); else { for (const p of e.photos) await run('photos', 'readwrite', o => o.delete(p)); await run('entries', 'readwrite', o => o.delete(id)); entries.delete(id); } } };
+    navigator.storage?.persist?.().catch(() => {}); if (w && !m) go('words'); else if (m && dated().length) { year = Math.max(...done.map(([id]) => entries.get(id)).filter(e => e.kind !== 'thought').map(Y)); go('look'); } else draw();
+  };
+  d.oninput = ev => { const f = ev.target.dataset.f, b = ev.target.closest('[data-j]'); if (f && b) found.es.find(e => e.id === b.dataset.j)[f] = ev.target.value; };
+  d.onclick = async ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if ('x' in b.dataset) { if (working) { stop = true; b.disabled = true; } else d.close(); }
+    else if ('in' in b.dataset) bring();
+    else if ('undo' in b.dataset) { b.disabled = true; try { await d.undo(); } catch { return oops(); } d.close(); draw(); toast('Taken out again'); }
+    else if (b.dataset.to) { const box = b.closest('[data-j]'); if (box) { const e = found.es.find(e => e.id === box.dataset.j); e.to = b.dataset.to; place(box, e); } else { fresh().forEach(e => e.to = b.dataset.to); d.querySelectorAll('[data-j]').forEach(x => place(x, found.es.find(e => e.id === x.dataset.j))); d.querySelectorAll('.allto [data-to]').forEach(x => x.setAttribute('aria-pressed', x === b)); } tally(); }
+  };
+  d.oncancel = ev => { if (working) { ev.preventDefault(); stop = true; } };
+  d.onclose = () => { eye?.disconnect(); if (!working) { d.innerHTML = ''; zip = found = null; draw(); sync(); } };
+  start(); d.showModal();
+};
+document.addEventListener('click', ev => { if (ev.target.closest('[data-journal]')) { if ($('backup').open) $('backup').close(); openJournal(); } });
 
 /* ---------- handing over files ---------- */
 const offer = (file, head, how) => {
@@ -630,10 +797,10 @@ $('casPdf').onclick = () => making($('casPdf'), async () => {
 
 /* ---------- moving around ---------- */
 const years = () => { const n = new Date().getFullYear(); document.querySelectorAll('.yr').forEach(y => { y.innerHTML = `<button data-y="-1" aria-label="Previous year">${ic('left')}</button>${year}<button data-y="1" aria-label="Next year"${year >= n ? ' disabled' : ''}>${ic('right')}</button>`; }); };
-const draw = () => { years(); drawStatus(); ({ timeline: drawTimeline, look: drawLook, sport: drawSport })[tab](); };
-const TABS = ['look', 'timeline', 'sport'];
+const draw = () => { years(); drawStatus(); ({ timeline: drawTimeline, look: drawLook, sport: drawSport, words: drawWords })[tab](); };
+const TABS = ['look', 'timeline', 'words', 'sport'];
 const go = t => {
-  const turn = () => { tab = t; toastEl.hidden = true; if (t === 'look') { fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
+  const turn = () => { tab = t; toastEl.hidden = true; if (t === 'look') { fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s === 'words' ? 'words-page' : s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
   if (t !== tab && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches) document.startViewTransition(turn); else turn();
 };
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go(b.dataset.tab));
@@ -645,8 +812,8 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { lef
 (async () => {
   try { idb = await openDb(); for (const e of await all('entries')) entries.set(e.id, e); conf = await get('meta', 'conf') || null; last = await get('meta', 'last') || 0; }
   catch { document.body.innerHTML = '<p style="padding:60px 24px">Kept can’t store anything here. Turn off Private Browsing, or open it from your Home Screen.</p>'; return; }
-  try { const d = JSON.parse(localStorage.getItem('kept-draft')); if (d) { $('line').value = d.text || ''; $('who').value = str(d.who); when = isDate(d.when) ? d.when : ''; kind = d.kind === 'work' ? 'work' : 'life'; if (d.kind === 'sport') d.chosen = false; chosen = !!d.chosen; fresh = (d.fresh || []).filter(okId); if (!d.text && !fresh.length) when = ''; } } catch {}
-  if (!kept().some(e => Y(e) === year) && kept().length) year = Math.max(...kept().map(Y));
+  try { const d = JSON.parse(localStorage.getItem('kept-draft')); if (d) { $('line').value = d.text || ''; $('who').value = str(d.who); $('by').value = str(d.by); when = isDate(d.when) ? d.when : ''; kind = ['work', 'thought'].includes(d.kind) ? d.kind : 'life'; if (d.kind === 'sport') d.chosen = false; chosen = !!d.chosen; fresh = (d.fresh || []).filter(okId); if (!d.text && !fresh.length) when = ''; } } catch {}
+  if (!dated().some(e => Y(e) === year) && dated().length) year = Math.max(...dated().map(Y));
   go('look'); sync();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();

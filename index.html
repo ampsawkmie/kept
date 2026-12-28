@@ -36,6 +36,7 @@
 <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="3"/><path d="M4.5 8l7.5 5.5L19.5 8"/></symbol>
 <symbol id="i-tick" viewBox="0 0 24 24"><path d="M5.5 12.5l4.3 4.3 8.7-9.3"/></symbol>
 <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.3 5.8.8-4.2 4 1 5.8-5.1-2.8-5.1 2.8 1-5.8-4.2-4 5.8-.8z"/></symbol>
+<symbol id="i-quote" viewBox="0 0 24 24"><path d="M10 7.5C6.8 8.4 5 10.7 5 14v3h5v-5H7.4M19 7.5c-3.2.9-5 3.2-5 6.5v3h5v-5h-2.6"/></symbol>
 </defs></svg>
 <div id="glow" aria-hidden="true"></div>
 <main id="main">
@@ -64,20 +65,25 @@
     </div>
     <div id="list"></div>
   </section>
+  <section id="words-page" hidden>
+    <div class="top"><h1>Words</h1></div>
+    <div class="find" id="wTop"><svg><use href="#i-find"/></svg><input type="search" id="wFind" placeholder="Search words or names" aria-label="Search quotes and thoughts"></div>
+    <div id="wList"></div>
+  </section>
   <section id="sport" hidden>
     <div class="top"><h1>Activity</h1><span class="yr glass"></span></div>
     <div id="sYear"></div>
   </section>
 </main>
 <nav>
-  <div class="tabs"><i id="ind" aria-hidden="true"></i><button data-tab="look"><svg><use href="#i-pile"/></svg>Look back</button><button data-tab="timeline"><svg><use href="#i-list"/></svg>Timeline</button><button data-tab="sport"><svg><use href="#i-sport"/></svg>Activity</button></div>
+  <div class="tabs"><i id="ind" aria-hidden="true"></i><button data-tab="look"><svg><use href="#i-pile"/></svg>Look back</button><button data-tab="timeline"><svg><use href="#i-list"/></svg>Timeline</button><button data-tab="words"><svg><use href="#i-quote"/></svg>Words</button><button data-tab="sport"><svg><use href="#i-sport"/></svg>Activity</button></div>
   <button id="plus" aria-label="Add something"><svg><use href="#i-add"/></svg></button>
 </nav>
 <dialog id="compose" aria-label="Add something">
   <div class="chead"><button class="glass rnd" id="cShut" aria-label="Close"><svg><use href="#i-x"/></svg></button>
     <span class="when glass"><label for="day" id="dayText"></label><input type="date" id="day" aria-label="Date"></span>
     <button class="go" id="keep">Keep</button></div>
-  <div class="pills kinds" role="group" aria-label="Section"><button data-kind="life">Life</button><button data-kind="work">Work</button><button data-kind="sport">Activity</button></div>
+  <div class="pills kinds" role="group" aria-label="Section"><button data-kind="life">Life</button><button data-kind="work">Work</button><button data-kind="thought">Words</button><button data-kind="sport">Activity</button></div>
   <button class="text" id="today" hidden>Use today’s date</button>
   <div id="words">
     <label for="line" class="hide">What’s worth keeping?</label>
@@ -86,6 +92,7 @@
     <label class="addp glass" for="pics"><svg><use href="#i-photo"/></svg>Add photos</label>
     <input type="file" id="pics" accept="image/*" multiple class="hide">
     <label for="who" class="hide">People</label><input id="who" maxlength="300" autocomplete="off" autocapitalize="words" placeholder="Who was part of it?" list="names"><datalist id="names"></datalist>
+    <input id="by" maxlength="200" autocomplete="off" autocapitalize="words" aria-label="Who said it" placeholder="Who said it? Empty if it’s yours" list="sayers" hidden><datalist id="sayers"></datalist>
   </div>
   <form id="log" autocomplete="off" hidden>
     <div class="pills" role="group" aria-label="Activity" id="sType"></div>
@@ -99,6 +106,7 @@
 <dialog id="show" aria-label="Replay"></dialog>
 <dialog id="ritual" aria-label="Close the year"></dialog>
 <dialog id="ask" aria-label="Looking back"></dialog>
+<dialog id="journal" aria-label="Bring in from Apple Journal"></dialog>
 <dialog id="ready" aria-label="File ready"></dialog>
 <div id="toast" role="status" hidden></div>
 <script src="app.js"></script>
