@@ -73,6 +73,24 @@ const clean = o => o && okId(o.id) && isDate(o.date) ? {
   ...(o.kind === 'sport' ? { sport: ACT[o.sport] ? o.sport : 'run', km: num(o.km, 1000), mins: num(o.mins, 6000), ...Object.fromEntries(['floors', 'gf', 'ga'].filter(k => num(o[k], 1e5)).map(k => [k, num(o[k], 1e5)])), ...(o.opp ? { opp: str(o.opp, 80) } : {}) } : {})
 } : null;
 
+/* ---------- if the app closes by itself ---------- */
+/* An iPhone ends a page without warning when something goes wrong, and starts it again. A short trail of steps, with no
+   words or pictures in it, is kept on the phone so the next start can tell, go back to the same place and say what it was doing. */
+const VERSION = 16, began = Date.now();
+const recall = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, jot = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} };
+const before = recall('kept-trail'), fell = before?.open === true && Array.isArray(before.lines) ? before : null;
+const trail = { v: VERSION, at: new Date().toISOString(), open: !document.hidden, reading: '', tab: 'look', lines: [] };
+const step = (what, more) => { trail.lines.push(`${((Date.now() - began) / 1000).toFixed(1)}s ${what}`); trail.lines = trail.lines.slice(-24); Object.assign(trail, more); jot('kept-trail', trail); };
+if (fell) { jot('kept-fell', fell); if (fell.reading) jot('kept-plain', 1); }
+let noPics = !!recall('kept-plain'); // after a fall in the reader, pictures wait there until asked for
+const awake = on => { if (trail.open !== on) step(on ? 'back in front' : 'put away', { open: on }); };
+addEventListener('pagehide', () => awake(false)); addEventListener('pageshow', () => awake(!document.hidden)); document.addEventListener('visibilitychange', () => awake(!document.hidden));
+addEventListener('error', e => step('error: ' + String(e.message).slice(0, 140))); addEventListener('unhandledrejection', e => step('error: ' + String(e.reason?.message || e.reason).slice(0, 140)));
+const fellText = f => [`Kept ${f.v}, started ${f.at}`, `Tab: ${f.tab}${f.reading ? ', reading a post' : ''}`, ...f.lines.map(String), navigator.userAgent].join('\n');
+const showFell = () => { const f = recall('kept-fell'); if (!f) return; const d = $('ready'); d.innerHTML = `<h1>What Kept was doing</h1><p class="soft">These steps hold none of your words or pictures. Copy them to pass them on.</p><pre class="steps">${esc(fellText(f))}</pre><div class="acts"><button class="go" data-copy>Copy</button><button data-x>Close</button></div>`;
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) return d.close(); try { await navigator.clipboard.writeText(fellText(f)); b.textContent = 'Copied'; } catch { getSelection().selectAllChildren(d.querySelector('pre')); } }; d.onclose = null; if (!d.open) d.showModal(); };
+document.addEventListener('click', e => { if (e.target.closest('[data-fell]')) showFell(); else if (e.target.closest('[data-unfell]')) $('fell').innerHTML = ''; });
+
 /* ---------- photos ---------- */
 const urls = new Map();
 const photoUrl = async id => {
@@ -81,8 +99,8 @@ const photoUrl = async id => {
   const u = URL.createObjectURL(new Blob([p.data], { type: 'image/jpeg' })); urls.set(id, u); return u;
 };
 const img = (id, alt = '') => `<img data-p="${esc(id)}" alt="${esc(alt)}">`;
-/* A phone gives up, and shows a blank page, when too many full pictures are open at once. Only the reader opens the full
-   picture. Everywhere else uses a copy: 't' a thumbnail, 'm' one as wide as the page. Copies are made one at a time and kept
+/* A phone gives up, and shows a blank page, when too many full pictures are open at once. Pages use a copy
+   instead of the full picture: 't' a thumbnail, 'm' one as wide as the page. Copies are made one at a time and kept
    in a cache of their own, which can be emptied at any time. The stored photo is never touched. */
 const tiny = (id, alt = '') => `<img data-s="${esc(id)}" alt="${esc(alt)}">`;
 const copies = caches.open('kept-copies').catch(() => null), copyKey = (id, size) => `copies/${size}/${encodeURIComponent(id)}`;
@@ -96,7 +114,7 @@ const makeCopy = async (id, size) => {
   } finally { im.removeAttribute('src'); c.width = 0; URL.revokeObjectURL(u); }
 };
 const jobs = []; let copying = false;
-const nextJob = async () => { if (copying) return; copying = true; try { while (jobs.length) { const k = jobs.findIndex(j => j.size === 'm'), j = jobs.splice(Math.max(0, k), 1)[0]; try { j.ok(j.wanted() ? await makeCopy(j.id, j.size) : undefined); } catch (e) { j.no(e); } } } finally { copying = false; } };
+const nextJob = async () => { if (copying) return; copying = true; try { while (jobs.length) { const k = jobs.findIndex(j => j.size === 'm'), j = jobs.splice(Math.max(0, k), 1)[0]; try { const go = j.wanted(); if (go && $('show').open) step(`making a ${j.size === 'm' ? 'page' : 'small'} copy`); j.ok(go ? await makeCopy(j.id, j.size) : undefined); } catch (e) { j.no(e); } } } finally { copying = false; } };
 /* The address of a copy, '' when the photo isn't here, or undefined when nobody is waiting for it any more. */
 const copyUrl = async (id, size, wanted) => {
   const key = size + ' ' + id; if (urls.has(key)) return urls.get(key);
@@ -110,7 +128,7 @@ const paintTiny = async i => { const u = await copyUrl(i.dataset.s, 't', () => i
 /* Lets go of every full picture that nothing on the page shows any more. */
 const sweep = () => setTimeout(() => { const used = new Set([...document.images].map(i => i.src)); urls.forEach((u, id) => { if (!used.has(u)) { urls.delete(id); URL.revokeObjectURL(u); } }); });
 const paint = root => { root.querySelectorAll('img[data-s]').forEach(paintTiny); paintFull(root); };
-const paintFull = root => root.querySelectorAll('img[data-p]').forEach(async i => { const u = await photoUrl(i.dataset.p); if (u) i.src = u; else i.remove(); });
+const paintFull = root => root.querySelectorAll('img[data-p]').forEach(async i => { const u = await copyUrl(i.dataset.p, 'm', () => i.isConnected); if (u) { i.onload = () => { i.onload = null; step(`picture shown ${i.naturalWidth}x${i.naturalHeight}`); }; i.src = u; } else if (u === '') i.remove(); });
 /* On a long page only the pictures near the screen are held in memory. */
 const near = new IntersectionObserver(xs => xs.forEach(async ({ target: i, isIntersecting: on }) => {
   if (!i.isConnected) return near.unobserve(i); i.near = on;
@@ -359,19 +377,22 @@ const reel = (items, start = 0, other) => {
     <div class="over b"${items.length < 2 ? ' hidden' : ''}><button class="rnd" data-by="-1" aria-label="Previous">${ic('left')}</button><button class="rnd" data-by="1" aria-label="Next">${ic('right')}</button></div>`;
   const r = d.querySelector('.reel'), q = s => d.querySelector(s), here = () => entries.get(items[at]?.e?.id);
   /* Only the page being read and its neighbours are filled in, however many there are. */
-  const fill = k => { const s = r.children[k], t = document.createElement('template'); t.innerHTML = items[k].html; const n = t.content.firstElementChild; s.className = n.className; s.replaceChildren(...n.childNodes); s.dataset.on = 1; paint(s); };
+  const fill = k => { const s = r.children[k], t = document.createElement('template'); t.innerHTML = items[k].html; const n = t.content.firstElementChild, pic = n.querySelector(':scope > img[data-p]');
+    if (noPics && pic && !items[k].pic) { pic.remove(); n.querySelector('.strip')?.remove(); n.lastElementChild.insertAdjacentHTML('beforeend', `<button class="askb" data-pic>Show the picture</button>`); }
+    s.className = n.className; s.replaceChildren(...n.childNodes); s.dataset.on = 1; paint(s); };
   const starred = () => { const e = here(); q('[data-edit]').hidden = !e; q('[data-star]').hidden = !e || e.kind === 'thought'; if (e) q('[data-star]').setAttribute('aria-pressed', e.star); };
   const settle = () => { const i = Math.round(r.scrollLeft / r.clientWidth); q('[data-by="-1"]').disabled = i < 1; q('[data-by="1"]').disabled = i >= items.length - 1; if (i === at) return; at = i;
-    d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; r.querySelectorAll('[data-on]').forEach(s => { const k = [...r.children].indexOf(s); if (Math.abs(k - i) > 1) { s.querySelectorAll('img').forEach(x => x.removeAttribute('src')); s.replaceChildren(); s.className = 'slide'; delete s.dataset.on; } }); for (const k of [i, i + 1, i - 1]) if (r.children[k] && !r.children[k].dataset.on) fill(k); r.children[i].classList.add('seen'); starred(); sweep(); };
+    d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; r.querySelectorAll('[data-on]').forEach(s => { const k = [...r.children].indexOf(s); if (Math.abs(k - i) > 1) { s.querySelectorAll('img').forEach(x => x.removeAttribute('src')); s.replaceChildren(); s.className = 'slide'; delete s.dataset.on; } }); const e = items[i].e; step(`page ${i + 1} of ${items.length}${e ? `, ${e.kind}, ${count(e.photos.length, 'picture')}${noPics ? ' held back' : ''}, ${(e.text + (e.note || '')).length} letters` : ''}`, { reading: e?.id || 'page' }); for (const k of [i, i + 1, i - 1]) if (r.children[k] && !r.children[k].dataset.on) fill(k); r.children[i].classList.add('seen'); starred(); sweep(); };
   const move = n => r.scrollTo({ left: (at + n) * r.clientWidth, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
   r.onscroll = settle; d.onkeydown = e => { const n = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (n) { e.preventDefault(); move(n); } };
   /* The reader covers the whole screen, so the pictures behind it can wait until it closes. */
   const behind = [...$('main').querySelectorAll('img[data-p]')]; behind.forEach(i => { near.unobserve(i); i.near = false; i.removeAttribute('src'); });
-  d.onclose = () => { d.querySelectorAll('img').forEach(x => x.removeAttribute('src')); d.innerHTML = ''; draw(); behind.forEach(i => { if (i.isConnected) near.observe(i); }); sweep(); };
+  d.onclose = () => { d.querySelectorAll('img').forEach(x => x.removeAttribute('src')); d.innerHTML = ''; step('reader closed', { reading: '' }); draw(); behind.forEach(i => { if (i.isConnected) near.observe(i); }); sweep(); };
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; const e = here();
     if ('x' in b.dataset) d.close(); else if ('other' in b.dataset) other[1](); else if (b.dataset.by) move(+b.dataset.by);
     else if ('edit' in b.dataset) { d.close(); openEntry(e.id); } else if ('pdf' in b.dataset) { d.close(); $('pdf').click(); }
-    else if (b.dataset.shot) { const i = r.children[at].querySelector('img[data-p]'), u = await photoUrl(b.dataset.shot); if (i && u) i.src = u; sweep(); }
+    else if (b.dataset.shot) { const i = r.children[at].querySelector('img[data-p]'), u = await copyUrl(b.dataset.shot, 'm', () => true); if (i && u) i.src = u; sweep(); }
+    else if ('pic' in b.dataset) { const k = at; items[k].pic = true; step('asked for the picture'); fill(k); r.children[k].classList.add('seen'); setTimeout(() => { if (d.open && at === k) { noPics = false; jot('kept-plain'); step('picture held for 4s'); } }, 4000); }
     else if ('ask' in b.dataset) ask(e, () => { const n = leaf(entries.get(e.id)); items[at].html = n.html; fill(at); r.children[at].classList.add('seen'); toast('Added to this memory'); });
     else if (b.dataset.ritual) { d.close(); ritual(+b.dataset.ritual); }
     else if ('star' in b.dataset) { try { await saveEntry({ ...e, star: !e.star }); } catch { return oops(); } starred(); toast(e.star ? 'No longer a highlight' : 'Added to your highlights'); sync(); } };
@@ -650,7 +671,8 @@ const openBackup = () => {
   <p class="note" style="margin-top:10px">If the repository already holds a journal, it’s restored to this phone.</p>
   <h2>A copy in Files</h2><p class="note">One file with everything, photos included.</p><div class="acts"><button id="mk">Save a copy</button><label for="rd" class="up">Restore a copy</label><input type="file" id="rd" class="hide"></div>
   <h2>Apple Journal</h2><p class="note">Bring in entries you exported from Apple’s Journal app.</p><div class="acts"><button class="up" data-journal>Bring in entries</button></div>
-  ${gone.length ? `<h2>Deleted</h2><p class="note" style="margin-bottom:10px">Tap to bring one back. Deleted entries also stay in your backup.</p><div class="cells">${gone.map(e => row(e, true).replace('data-open', 'data-back')).join('')}</div>` : ''}`;
+  ${gone.length ? `<h2>Deleted</h2><p class="note" style="margin-bottom:10px">Tap to bring one back. Deleted entries also stay in your backup.</p><div class="cells">${gone.map(e => row(e, true).replace('data-open', 'data-back')).join('')}</div>` : ''}
+  <p class="note" style="margin-top:26px">Kept ${VERSION}</p>${recall('kept-fell') ? '<div class="acts"><button data-fell>When Kept last closed by itself</button></div>' : ''}`;
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) d.close(); else if (b.dataset.back) { try { await saveEntry({ ...entries.get(b.dataset.back), deleted: false }); } catch { return oops(); } b.remove(); draw(); sync(); toast('Brought back'); } };
   $('conn').onsubmit = async ev => {
     ev.preventDefault(); if (busy) return toast('A backup is running. Try again in a moment.');
@@ -958,6 +980,7 @@ const years = () => { const n = new Date().getFullYear(); document.querySelector
 const draw = () => { years(); drawStatus(); ({ timeline: drawTimeline, look: drawLook, sport: drawSport, words: drawWords })[tab](); };
 const TABS = ['look', 'timeline', 'words', 'sport'];
 const go = t => {
+  step('tab ' + t, { tab: t });
   const turn = () => { tab = t; toastEl.hidden = true; picking = null; document.body.classList.remove('picking'); $('wBar').hidden = true; listKey = ''; if (t === 'words') feature(); if (t === 'look') { fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s === 'words' ? 'words-page' : s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
   if (t !== tab && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches) document.startViewTransition(turn); else turn();
 };
@@ -972,7 +995,10 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { lef
   catch { document.body.innerHTML = '<p style="padding:60px 24px">Kept can’t store anything here. Turn off Private Browsing, or open it from your Home Screen.</p>'; return; }
   try { const d = JSON.parse(localStorage.getItem('kept-draft')); if (d) { $('line').value = d.text || ''; $('who').value = str(d.who); $('by').value = str(d.by); when = isDate(d.when) ? d.when : ''; kind = ['work', 'thought'].includes(d.kind) ? d.kind : 'life'; if (d.kind === 'sport') d.chosen = false; chosen = !!d.chosen; fresh = (d.fresh || []).filter(okId); if (!d.text && !fresh.length) when = ''; } } catch {}
   if (!dated().some(e => Y(e) === year) && dated().length) year = Math.max(...dated().map(Y));
-  go('look'); sync();
+  step(`${count(entries.size, 'entry', 'entries')}, ${conf ? 'backup on' : 'no backup'}`);
+  go(fell && TABS.includes(fell.tab) ? fell.tab : 'look'); sync();
+  if (fell) { $('fell').innerHTML = `<div class="fell"><strong>Kept closed by itself</strong><p>${fell.reading ? 'It happened while a post was open. Posts now open without their picture until you ask for it, so you can read, edit and move them.' : 'You’re back where you were.'} Nothing you saved is lost.</p><div class="acts"><button data-fell>What happened</button><button data-unfell>Hide</button></div></div>`;
+    if (fell.reading) setTimeout(() => { const b = document.querySelector(`#wList [data-word="${CSS.escape(fell.reading)}"], #list [data-open="${CSS.escape(fell.reading)}"]`); if (b) { b.scrollIntoView({ block: 'center' }); $('main').scrollTop -= 1; toast('This is the one you were opening'); } }, 700); }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
 }
