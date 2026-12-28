@@ -36,11 +36,13 @@ Treat the key like a password. Paste it only into Kept. If it's lost, delete it 
 Repeat step 5 with a new key. Connecting restores every entry and photo.
 
 ## Bringing in Apple Journal
-1. On your iPhone, open **Settings**, **Apps**, **Journal**, then **Export All Journal Entries**. Save the ZIP to Files.
+1. In the Journal app, open **All Entries**, tap **More**, then **Export**. On some iPhones it's in **Settings**, **Apps**, **Journal**, **Export All Journal Entries**. Save the ZIP to Files.
 2. In Kept, tap the cloud button and choose **Bring in entries**, then pick the ZIP.
 3. Look over where each entry will go, then bring them in. Text and photos come across; videos and recordings don't.
 
 The ZIP is read on your phone. What you bring in is backed up to `kept-journal` like any other entry. Choosing the same ZIP again adds only what isn't there yet.
+
+A quote that opens with its author's name on a line of its own gets that name as its heading. For quotes already in Kept, open **Words** and tap the card at the top to look over the names first.
 
 ## Installing a newer version of the app
 In the public `kept` repository, choose **Add file**, then **Upload files**, and drag in the new files. They replace the old ones. Wait a few minutes, then open Kept twice: the first opening fetches the new version and the second shows it. Your entries stay where they are. The icon changes only if you add the app to the Home Screen again, so leave it unless your backup is up to date.
