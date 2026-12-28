@@ -411,7 +411,9 @@ const openEntry = id => {
 /* ---------- quotes and thoughts ---------- */
 const drawWords = () => {
   const q = $('wFind').value.trim().toLowerCase(), every = words(), es = every.filter(e => !q || (headOf(e) + ' ' + e.text).toLowerCase().includes(q)).sort(byNew);
-  $('wTop').hidden = !every.length;
+  $('wTop').hidden = !every.length; const found = findNames(), sure = found.filter(g => g.sure), n = sure.reduce((t, g) => t + g.es.length, 0);
+  $('wNames').innerHTML = n && !q ? `<button class="due" data-names><span><strong>${count(n, 'quote')} ${n === 1 ? 'starts' : 'start'} with an author’s name</strong><small>${esc(sure.length > 3 ? sure.slice(0, 3).map(g => g.name).join(', ') + ' and more' : and(sure.map(g => g.name)))}. Look them over and make the names the headings.</small></span>${ic('right')}</button>` : '';
+  $('wEnd').innerHTML = q ? '' : (found.length && !n ? '<button class="text" data-names>Look for authors on the first line</button>' : '') + (lastNames ? '<button class="text" data-unname>Undo the last change of headings</button>' : '');
   $('wList').innerHTML = es.length ? es.map(e => `<button class="word" data-word="${esc(e.id)}"><h2>${esc(headOf(e))}</h2>${e.text ? `<p>${esc(e.text)}</p>` : ''}${e.photos[0] ? img(e.photos[0]) : ''}<small>${esc(fullDate(e.date))}</small></button>`).join('')
     : every.length ? '<div class="none"><b>No matches</b>Try another word.</div>'
     : '<p class="start">Words worth coming back to</p><p class="soft">Keep a quote or a thought of your own with the plus button. A quote is headed by whoever said it. Your own go under Thoughts.</p><button class="glass" data-journal>Bring in from Apple Journal</button>';
@@ -619,6 +621,73 @@ const openBackup = () => {
 };
 $('status').onclick = openBackup;
 
+/* ---------- the author on the first line ---------- */
+/* In many journals a quote opens with a line naming its author. That line becomes the heading. */
+const ONE = new Set('rumi hafiz kabir buddha confucius laozi seneca epictetus socrates plato aristotle heraclitus voltaire rousseau nietzsche kant hegel goethe schopenhauer spinoza descartes montaigne dostoevsky tolstoy chekhov kafka camus sartre shakespeare milton wordsworth keats shelley byron tagore gandhi vivekananda osho sadhguru krishnamurti aurobindo ambedkar kalam chanakya thiruvalluvar ghalib gibran emerson thoreau whitman hemingway twain orwell huxley einstein newton darwin freud jung frankl adler churchill lincoln mandela napoleon homer virgil ovid horace cicero dante machiavelli rilke hesse borges neruda basho issa ikkyu dogen bukowski plutarch pascal kierkegaard wittgenstein heidegger proust balzac hugo flaubert stendhal baudelaire anonymous unknown'.split(' '));
+const NOTNAME = new Set('a an my our your his her their this that these those i we you it is are was were be am do did not no yes on in at for with from by to about after before when why how what where who if but so then now today tomorrow yesterday tonight morning afternoon evening night day days week weekend month year years birthday anniversary wedding festival diwali puja holi christmas eve monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december spring summer autumn winter good great happy new old first last best big little more one two three home work life love college school university department class exam exams office meeting seminar conference workshop lecture committee paper project thesis research report interview result results trip visit travel journey flight train bus road drive walk walking hike hiking run running morning table tennis match game practice gym workout yoga breakfast lunch dinner tea coffee food restaurant market shopping family friends mother father brother sister son daughter wife husband mom dad baby house garden river lake hill hills mountain valley beach park temple church monastery airport hotel town village city back start end beginning goodbye goodnight thank thanks thoughts thought quote quotes note notes notes reflection reflections gratitude lesson lessons learning reading book books movie film music song concert story diary journal entry memory memories idea ideas goals plan plans todo things list rain sun time moment feeling feelings mood peace hope faith'.split(' '));
+const LINK = /^(de|del|della|di|da|do|dos|du|des|la|le|van|von|der|den|ten|bin|ibn|al|el|st\.?|of|the|and|&)$/;
+/* 2: reads like a name. 1: short enough to be one, so only offered. 0: no. */
+const nameLike = (s, known) => {
+  if (known.has(s.toLowerCase())) return 2; const bare = s.replace(/\s*[(,].*$/, ''), w = bare.split(' ').filter(Boolean);
+  if (!w.length || s.length > 60 || w.length > 6 || /[!?;:…]|\d{2}/.test(s) || (/[.]$/.test(s) && !/\b(jr|sr|\p{L})\.$/iu.test(s))) return 0;
+  if (w.length === 1) return ONE.has(bare.toLowerCase()) ? 2 : /^\p{Lu}/u.test(bare) && !NOTNAME.has(bare.toLowerCase()) ? 1 : 0;
+  if (w.some(x => NOTNAME.has(x.toLowerCase().replace(/[^\p{L}]/gu, '')) && x.length > 1)) return 0;
+  return w.every((x, i) => /^\p{Lu}/u.test(x) || (i && LINK.test(x))) ? 2 : 0;
+};
+const authorLine = s => { const i = s.indexOf('\n'); if (i < 0) return null; const name = s.slice(0, i).replace(/^[\s—–―~-]+|[\s:—–―~-]+$/g, '').replace(/\s+/g, ' '), rest = s.slice(i).trim(); return name && rest ? { name, rest } : null; };
+const authors = () => new Set(words().map(e => e.by && e.by.toLowerCase()).filter(Boolean));
+let declined = new Set(), lastNames = null; // names already turned down, and the entries as they were before the last change
+/* Quotes already in Words, and ones the import filed as memories. Anything since given people, answers, CAS or a place in the five is left alone. */
+const findNames = () => {
+  const known = authors(), by = new Map();
+  for (const e of kept()) {
+    let hit = null;
+    if (e.kind === 'thought') { if (!e.by) hit = authorLine(e.text); }
+    else if (e.kind !== 'sport' && e.id.startsWith('aj-') && !e.cas && !e.who?.length && !e.later?.length && e.note && !five(Y(e)).has(e.id)) { const n = authorLine(e.note), t = e.text.replace(/\s+/g, ' ').replace(/^[\s—–―~-]+|[\s:—–―~-]+$/g, ''); if (t) hit = n && n.name.toLowerCase() === t.toLowerCase() ? n : { name: t, rest: e.note }; }
+    if (!hit) continue; let sure = nameLike(hit.name, known); if (!sure) continue; if (sure === 2 && e.kind !== 'thought' && e.photos.length && !known.has(hit.name.toLowerCase())) sure = 1;
+    const k = hit.name.toLowerCase(); if (!by.has(k)) by.set(k, { key: k, name: hit.name, es: [], sure: false }); const g = by.get(k); g.es.push({ e, rest: hit.rest, on: false }); if (sure === 2 && !declined.has(k)) g.sure = true;
+  }
+  const out = [...by.values()].sort((a, b) => b.es.length - a.es.length || a.name.localeCompare(b.name)); out.forEach(g => { g.es.sort((a, b) => byNew(a.e, b.e)); g.es.forEach(x => x.on = g.sure); }); return out;
+};
+const openNames = () => {
+  const d = $('journal'), gs = findNames(), sure = gs.filter(g => g.sure), maybe = gs.filter(g => !g.sure);
+  const top = go => `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><b></b>${go}</div>`, snip = s => esc(s.length > 220 ? s.slice(0, 220) + '…' : s);
+  const one = (x, i, j) => `<button data-e="${i}.${j}" aria-pressed="${x.on}"><span><small>${esc(fullDate(x.e.date))}${x.e.kind === 'thought' ? '' : `, moves from ${NAME[x.e.kind]} to Words`}</small><p>${snip(x.rest)}</p></span><b>${ic('tick')}</b></button>`;
+  const group = g => { const i = gs.indexOf(g); return `<div class="ng"><button data-g="${i}" aria-pressed="${g.es.some(x => x.on)}"><span><strong>${esc(g.name)}</strong><small>${count(g.es.length, 'entry', 'entries')}</small></span><b>${ic('tick')}</b></button>${g.es.length > 1 ? `<details><summary>See all ${g.es.length}</summary>${g.es.map((x, j) => one(x, i, j)).join('')}</details>` : `<div class="lone"><small>${esc(fullDate(g.es[0].e.date))}${g.es[0].e.kind === 'thought' ? '' : `, moves from ${NAME[g.es[0].e.kind]} to Words`}</small><p>${snip(g.es[0].rest)}</p></div>`}</div>`; };
+  const tally = () => { const n = gs.flatMap(g => g.es).filter(x => x.on).length, b = d.querySelector('[data-do]'); b.textContent = n ? `Change ${n}` : 'Change'; b.disabled = !n; };
+  const last = (n, had) => { d.innerHTML = `${top('<span style="width:46px"></span>')}<p class="big">${n}</p><p class="soft">${had}</p><div class="acts" style="margin-top:26px"><button class="go" data-x>Done</button><button data-back>Undo</button></div>`; d.scrollTop = 0; };
+  d.innerHTML = gs.length ? `${top('<button class="go" data-do></button>')}<p class="big">Authors on the first line</p><p class="soft">Each ticked name becomes the heading, and its line is taken out of the quote. Nothing changes until you tap Change, and you can undo it.</p>${sure.map(group).join('')}${maybe.length ? `<h2>${sure.length ? 'Not sure about these' : 'Could these be names?'}</h2><p class="note">Left as they are unless you tick them.</p>${maybe.map(group).join('')}` : ''}` : `${top('<span style="width:46px"></span>')}<p class="big">No names found</p><p class="soft">No other entry opens with a line that looks like an author’s name.</p>`;
+  if (gs.length) tally(); d.oninput = d.oncancel = null; let busyNow = false; d.oncancel = ev => { if (busyNow) ev.preventDefault(); };
+  d.onclick = async ev => {
+    const b = ev.target.closest('button'); if (!b || busyNow) return;
+    if ('x' in b.dataset) d.close();
+    else if (b.dataset.g) { const g = gs[+b.dataset.g], on = !g.es.some(x => x.on); g.es.forEach(x => x.on = on); b.parentElement.querySelectorAll('[aria-pressed]').forEach(x => x.setAttribute('aria-pressed', on)); tally(); }
+    else if (b.dataset.e) { const [i, j] = b.dataset.e.split('.').map(Number), g = gs[i]; g.es[j].on = !g.es[j].on; b.setAttribute('aria-pressed', g.es[j].on); b.closest('.ng').querySelector('[data-g]').setAttribute('aria-pressed', g.es.some(x => x.on)); tally(); }
+    else if ('do' in b.dataset) {
+      busyNow = true; b.disabled = true; const batch = gs.flatMap(g => g.es.filter(x => x.on).map(x => ({ ...x, name: g.name }))), old = batch.map(x => ({ ...x.e })); let n = 0;
+      try {
+        // the originals are stored before anything is changed, so an interrupted run can still be undone
+        await put('meta', lastNames = { at: Date.now(), old }, 'names-undo');
+        for (const x of batch) { await saveEntry({ ...x.e, kind: 'thought', by: x.name, text: x.rest, note: '' }); n++; }
+        declined = new Set([...declined, ...sure.filter(g => !g.es.some(x => x.on)).map(g => g.key)]); await put('meta', [...declined], 'names-no');
+      } catch { oops(); }
+      busyNow = false; last(`${count(n, 'quote')} now ${n === 1 ? 'has its' : 'have their'} author`, 'If something looks wrong later, you can still undo this from the end of the Words page.'); draw(); }
+    else if ('back' in b.dataset) { busyNow = true; b.disabled = true; await undoNames(); busyNow = false; d.close(); }
+  };
+  d.onclose = () => { d.innerHTML = ''; draw(); sync(); };
+  if (!d.open) d.showModal(); d.scrollTop = 0;
+};
+/* Puts back the text, heading and place each entry had. Anything edited or deleted since is left as it is. */
+const undoNames = async () => {
+  let n = 0, kept2 = 0; if (!lastNames) return;
+  try { for (const o of lastNames.old) { const e = entries.get(o.id); if (!e || e.updated === o.updated) continue; const was = o.kind === 'thought' ? authorLine(o.text) : null, note = o.kind === 'thought' ? null : authorLine(o.note);
+      const mine = e.kind === 'thought' && !e.deleted && e.by && (was ? e.text === was.rest : e.text === o.note || e.text === note?.rest) && e.date === o.date && e.photos.join() === o.photos.join(); if (!mine) { kept2++; continue; }
+      await saveEntry({ ...e, kind: o.kind, by: o.by || '', text: o.text, note: o.note || '' }); n++; }
+    lastNames = null; await put('meta', null, 'names-undo'); } catch { return oops(); }
+  draw(); toast(`${count(n, 'entry', 'entries')} put back${kept2 ? `. ${kept2} you changed since ${kept2 === 1 ? 'was' : 'were'} left alone.` : ''}`);
+};
+document.addEventListener('click', async ev => { if (ev.target.closest('[data-names]')) openNames(); else if (ev.target.closest('[data-unname]')) { await undoNames(); sync(); } });
+
 /* ---------- bringing in Apple Journal ---------- */
 /* Reads only the list at the end of the ZIP, then one file at a time, so a journal full of videos never has to fit in memory. */
 const openZip = async file => {
@@ -656,7 +725,7 @@ const saidBy = s => { const m = s.match(/^([\s\S]+?)(?:\n+|\s+(?=[—–―]))[ 
 const mark = s => { let a = 0xdeadbeef, b = 0x41c6ce57; for (const c of s) { const k = c.codePointAt(0); a = Math.imul(a ^ k, 2654435761); b = Math.imul(b ^ k, 1597334677); } return [a, b].map(x => ((x ^ x >>> 15) >>> 0).toString(36)).join(''); };
 const PIC = /\.(heic|heif|jpe?g|png|gif|webp|avif|tiff?)$/i;
 const readJournal = async (zip, tell) => {
-  const pages = zip.names.filter(n => /(^|\/)Entries\/[^/]+\.html?$/i.test(n)), res = new Map(zip.names.filter(n => /(^|\/)Resources\//i.test(n)).map(n => [n.split('/').pop(), n])), out = [], seen = new Set(), left = { video: 0, sound: 0, odd: 0 };
+  const pages = zip.names.filter(n => /(^|\/)Entries\/[^/]+\.html?$/i.test(n)), res = new Map(zip.names.filter(n => /(^|\/)Resources\//i.test(n)).map(n => [n.split('/').pop(), n])), out = [], known = authors(), seen = new Set(), left = { video: 0, sound: 0, odd: 0 };
   if (!pages.length) throw new Error('pages');
   for (const [i, path] of pages.entries()) {
     if (i % 10 === 0) { tell(i, pages.length); await new Promise(r => setTimeout(r)); }
@@ -674,8 +743,10 @@ const readJournal = async (zip, tell) => {
     }
     if (!head && !body && !pics.length && !places.length) continue;
     const key = date + '|' + head + '|' + body + '|' + pics.map(p => p.split('/').pop()).join(), id0 = `aj-${date.replaceAll('-', '')}-${mark(key)}`; let id = id0; for (let k = 2; seen.has(id); k++) id = id0 + '-' + k; seen.add(id);
-    const [said, by] = saidBy(body), line = head || lineOf(body) || places[0] || '';
-    out.push({ id, date, head, body, places, pics, line, said, by, to: !pics.length && body && (by || /^["“‘«]/.test(body) || (!head && body.length <= 280)) ? 'thought' : WORK.test(line) ? 'work' : 'life' });
+    let [said, by] = saidBy(body), quote = by ? [head, said].filter(Boolean).join('\n\n') : ''; const lead = by ? null : authorLine([head, body].filter(Boolean).join('\n\n')), like = lead && nameLike(lead.name, known);
+    if (like === 2) { by = lead.name; quote = lead.rest; }
+    const line = head || lineOf(body) || places[0] || '';
+    out.push({ id, date, head, body, places, pics, line, quote, by, to: by && known.has(by.toLowerCase()) ? 'thought' : !pics.length && body && (by || /^["“‘«]/.test(body) || (!head && body.length <= 280)) ? 'thought' : WORK.test(line) ? 'work' : 'life' });
   }
   tell(pages.length, pages.length); return { es: out.sort((a, b) => b.date.localeCompare(a.date)), left };
 };
@@ -685,7 +756,7 @@ const count = (n, one, many = one + 's') => `${n} ${n === 1 ? one : many}`;
 const openJournal = () => {
   const d = $('journal'); let zip, found, stop = false, working = false, eye;
   const top = (b, go = '') => `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><b>${b}</b>${go || '<span style="width:46px"></span>'}</div>`;
-  const start = (bad = '') => { d.innerHTML = `${top('')}<p class="big">Bring in your Apple Journal</p>${bad ? `<p class="bad">${bad}</p>` : ''}<ol class="soft"><li>On your iPhone, open Settings, Apps, Journal.</li><li>Tap Export All Journal Entries, then Export, and save the ZIP to Files.</li><li>Choose that ZIP here.</li></ol><label class="addp" for="jf">Choose the ZIP</label><input type="file" id="jf" accept=".zip,application/zip" class="hide"><p class="note">You’ll see every entry before anything is added. The file is read on your phone. What you bring in is then backed up to your private GitHub repository, like everything in Kept.</p>`;
+  const start = (bad = '') => { d.innerHTML = `${top('')}<p class="big">Bring in your Apple Journal</p>${bad ? `<p class="bad">${bad}</p>` : ''}<ol class="soft"><li>In the Journal app, open All Entries, tap More, then Export. On some iPhones it’s in Settings, Apps, Journal, Export All Journal Entries.</li><li>Save the ZIP to Files.</li><li>Choose that ZIP here.</li></ol><label class="addp" for="jf">Choose the ZIP</label><input type="file" id="jf" accept=".zip,application/zip" class="hide"><p class="note">You’ll see every entry before anything is added. The file is read on your phone. What you bring in is then backed up to your private GitHub repository, like everything in Kept.</p>`;
     $('jf').onchange = async () => { const f = $('jf').files[0]; if (!f) return; wait('Reading your journal'); try { zip = await openZip(f); found = await readJournal(zip, tell); if (d.open) choose(); } catch (x) { if (d.open) start(x.message === 'pages' ? 'There are no Journal entries in that file. Choose the ZIP called AppleJournalEntries.' : 'That file couldn’t be read. Choose the ZIP that Journal exported, without unpacking it.'); } }; };
   const wait = t => { d.innerHTML = `${top('')}<p class="big">${t}</p><div class="wait"><i></i></div><p class="soft" id="jt"></p>`; d.scrollTop = 0; };
   const tell = (n, all) => { const i = d.querySelector('.wait i'); if (i) { i.style.width = n / all * 100 + '%'; $('jt').textContent = `${n} of ${all}`; } };
@@ -710,7 +781,7 @@ const openJournal = () => {
       if (stop) break; tell(i, es.length); const photos = [], was = entries.get(e.id);
       try {
         for (const p of e.pics) { let b; try { b = await readPhoto(await picture(zip, p)); } catch { bad++; days.add(fullDate(e.date)); continue; } photos.push(await storePhoto(b)); }
-        const there = e.places.length ? 'At ' + e.places.join(', ') : '', o = e.to === 'thought' ? { text: [e.head, e.by && e.said !== e.body ? e.said : e.body, !e.head && !e.body ? there : ''].filter(Boolean).join('\n\n'), by: e.by } : { text: e.line.trim(), note: [e.body !== e.line.trim() ? e.body : '', e.head && e.head !== e.line.trim() ? e.head : '', there !== 'At ' + e.line ? there : ''].filter(Boolean).join('\n\n') };
+        const there = e.places.length ? 'At ' + e.places.join(', ') : '', o = e.to === 'thought' ? { text: e.by && e.quote ? e.quote : [e.head, e.body, !e.head && !e.body ? there : ''].filter(Boolean).join('\n\n'), by: e.by } : { text: e.line.trim(), note: [e.body !== e.line.trim() ? e.body : '', e.head && e.head !== e.line.trim() ? e.head : '', there !== 'At ' + e.line ? there : ''].filter(Boolean).join('\n\n') };
         const n = clean({ ...o, id: e.id, kind: e.to, date: e.date, photos, made: Date.now() - i, updated: was?.updated }); if (was?.sha) n.sha = was.sha; await saveEntry(n); done.push([n.id, was]);
       } catch { full = true; for (const p of photos) await run('photos', 'readwrite', o => o.delete(p)).catch(() => {}); break; }
     }
@@ -810,7 +881,7 @@ let left = 0, day = iso(); // a date picked for backfilling doesn't linger into 
 document.addEventListener('visibilitychange', () => { if (document.hidden) { left = Date.now(); if ($('ritual').open) $('ritual').keep(); } else { if (Date.now() - left > 18e5 && !$('line').value && !fresh.length) when = ''; if ($('compose').open) drawAdd(); if (day !== iso()) { day = iso(); picked = null; if (!document.querySelector('dialog[open]')) draw(); } if (pending() || state) sync(); else drawStatus(); } });
 
 (async () => {
-  try { idb = await openDb(); for (const e of await all('entries')) entries.set(e.id, e); conf = await get('meta', 'conf') || null; last = await get('meta', 'last') || 0; }
+  try { idb = await openDb(); for (const e of await all('entries')) entries.set(e.id, e); conf = await get('meta', 'conf') || null; last = await get('meta', 'last') || 0; declined = new Set(await get('meta', 'names-no') || []); lastNames = await get('meta', 'names-undo') || null; }
   catch { document.body.innerHTML = '<p style="padding:60px 24px">Kept can’t store anything here. Turn off Private Browsing, or open it from your Home Screen.</p>'; return; }
   try { const d = JSON.parse(localStorage.getItem('kept-draft')); if (d) { $('line').value = d.text || ''; $('who').value = str(d.who); $('by').value = str(d.by); when = isDate(d.when) ? d.when : ''; kind = ['work', 'thought'].includes(d.kind) ? d.kind : 'life'; if (d.kind === 'sport') d.chosen = false; chosen = !!d.chosen; fresh = (d.fresh || []).filter(okId); if (!d.text && !fresh.length) when = ''; } } catch {}
   if (!dated().some(e => Y(e) === year) && dated().length) year = Math.max(...dated().map(Y));
