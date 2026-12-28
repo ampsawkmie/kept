@@ -11,7 +11,7 @@ const shortDate = s => { const e = { date: s }; return (D(e) ? D(e) + ' ' : '') 
 const fullDate = s => { const e = { date: s }; return (D(e) ? D(e) + ' ' : '') + MON[M(e)] + ' ' + Y(e); };
 const span = e => fullDate(e.date) + (e.end ? ' to ' + fullDate(e.end) : '');
 const title = e => e.text || (e.kind === 'sport' ? sesTitle(e) : 'A photo');
-const NAME = { life: 'Life', work: 'Work', sport: 'Activity', thought: 'Words' }, INK = { life: '#D9836F', work: '#6F93CF', sport: '#5FA57C' };
+const NAME = { life: 'Life', work: 'Work', sport: 'Activity', thought: 'Words' }, INK = { life: '#E27F5C', work: '#4C97CC', sport: '#58AE7E' };
 /* activities */
 const ACT = { run: 'Run', tt: 'Table tennis', walk: 'Walk or hike' }, FAR = { run: 1, walk: 1 };
 const num = (v, max) => { const n = typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && n > 0 ? Math.min(max, Math.round(n * 100) / 100) : 0; };
@@ -65,7 +65,7 @@ const names = v => { const known = new Map(); for (const e of entries.values()) 
 const and = xs => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs.at(-1);
 const clean = o => o && okId(o.id) && isDate(o.date) ? {
   id: o.id, kind: ['work', 'sport', 'year', 'thought'].includes(o.kind) ? o.kind : 'life', text: str(o.text, o.kind === 'thought' ? 100000 : 2000), date: o.date, end: isDate(o.end) ? o.end : '',
-  note: str(o.note, 100000), star: !!o.star, cas: !!o.cas, type: str(o.type, 80), role: str(o.role, 200), org: str(o.org, 200), level: str(o.level, 40),
+  note: str(o.note, 100000), star: !!o.star, ...(o.placed ? { placed: true } : {}), cas: !!o.cas, type: str(o.type, 80), role: str(o.role, 200), org: str(o.org, 200), level: str(o.level, 40),
   photos: (Array.isArray(o.photos) ? o.photos : []).filter(okId), made: +o.made || 0, updated: +o.updated || 0, deleted: !!o.deleted,
   who: names(Array.isArray(o.who) ? o.who : []), later: (Array.isArray(o.later) ? o.later : []).filter(l => l && isDate(l.at) && str(l.text)).slice(0, 50).map(l => ({ at: l.at, text: str(l.text, 4000) })),
   ...(o.kind === 'thought' ? { by: sayer(o.by) } : {}),
@@ -82,6 +82,13 @@ const photoUrl = async id => {
 };
 const img = (id, alt = '') => `<img data-p="${esc(id)}" alt="${esc(alt)}">`;
 const paint = root => root.querySelectorAll('img[data-p]').forEach(async i => { const u = await photoUrl(i.dataset.p); if (u) i.src = u; else i.remove(); });
+/* On a long page only the pictures near the screen are held in memory. */
+const near = new IntersectionObserver(xs => xs.forEach(async ({ target: i, isIntersecting: on }) => {
+  if (!i.isConnected) return near.unobserve(i); i.near = on; const id = i.dataset.p;
+  if (on) { const u = await photoUrl(id); if (!u) i.remove(); else if (i.near) i.src = u; }
+  else if (i.src) { i.removeAttribute('src'); const u = urls.get(id); if (u && !document.querySelector('dialog[open]') && ![...document.images].some(o => o.src === u)) { urls.delete(id); URL.revokeObjectURL(u); } }
+}), { root: $('main'), rootMargin: '1200px 0px' });
+const paintNear = root => root.querySelectorAll('img[data-p]').forEach(i => near.observe(i));
 /* toBlob may wait seconds for the browser to be idle; this encodes at once, with a breath between pictures. */
 const jpeg = async (c, q) => { await new Promise(r => setTimeout(r)); const u = c.toDataURL('image/jpeg', q); if (!u.startsWith('data:image/jpeg')) throw new Error('encode'); return unb64(u.slice(u.indexOf(',') + 1)); };
 const readPhoto = async f => {
@@ -163,18 +170,23 @@ $('keep').onclick = async () => {
 /* ---------- Timeline ---------- */
 const inPeriod = e => { const d = e.date.length === 7 ? e.date + '-15' : e.date, f = $('from').value, t = $('to').value; return (!f || (e.end || d) >= f) && (!t || d <= t); };
 const casItems = () => live().filter(e => e.cas && inPeriod(e)).sort((a, b) => -byNew(a, b));
+/* Starts at the chosen year and carries on back through the earlier ones, adding months as you near the end. */
+let spans = [], shownSpans = 0, listed = [], listKey = '';
+const moreTimeline = least => { let h = '', n = 0; while (shownSpans < spans.length && (n < 30 || shownSpans < least)) { h += spans[shownSpans].h; n += spans[shownSpans++].n; } const box = document.createElement('div'); box.innerHTML = h; $('list').append(...box.childNodes); paintNear($('list')); };
 const drawTimeline = () => {
   const q = $('find').value.trim().toLowerCase(), cas = filter === 'work' && $('casOnly').checked, wide = q || cas;
   $('casBar').hidden = filter !== 'work'; document.querySelectorAll('.casx').forEach(x => x.style.display = cas ? '' : 'none'); press('#filter button', 'f', filter); document.querySelector('#timeline .yr').hidden = !!wide;
-  const es = live().filter(e => (wide || Y(e) === year) && (cas ? e.cas && inPeriod(e) : !filter || e.kind === filter) &&
+  const es = live().filter(e => (wide || Y(e) <= year) && (cas ? e.cas && inPeriod(e) : !filter || e.kind === filter) &&
     (!q || [title(e), e.sport ? ACT[e.sport] : '', e.note, e.type, e.role, e.org, ...(e.who || []), ...(e.later || []).map(l => l.text)].join(' ').toLowerCase().includes(q))).sort(byNew);
   $('casPdf').disabled = $('casCopy').disabled = !casItems().length;
-  let h = '', was = '';
-  const key = e => MON[M(e)] + (wide ? ' ' + Y(e) : '');
-  for (const e of es) { const k = key(e); if (k !== was) h += (was ? '</div>' : '') + `<h2>${was = k}</h2><div class="group">`; h += e.photos[0] && !cas ? shot(e) : row(e); }
-  $('list').innerHTML = h ? h + '</div>' : `<div class="none"><b>${q ? 'No matches' : cas ? 'No CAS entries here' : `Nothing in ${year} yet`}</b>${q ? 'Try another word.' : cas ? 'Open a Work entry and switch on CAS to collect it here with its certificate.' : 'Entries you keep will appear here by month.'}</div>`;
-  paint($('list'));
+  spans = []; listed = es.map(e => e.id); let was = '', at = year;
+  for (const e of es) { const k = e.date.slice(0, 7); if (k !== was) { was = k; const turn = !wide && Y(e) !== at; at = Y(e); spans.push({ n: 0, h: `${turn ? `<p class="yh">${at}</p>` : ''}<h2>${MON[M(e)]}${wide ? ' ' + at : ''}</h2><div class="group">` }); } const m = spans.at(-1); m.n++; m.h += e.photos[0] && !cas ? shot(e) : row(e); }
+  spans.forEach(m => m.h += '</div>');
+  const key = [q, cas, filter, wide || year].join('|'), least = key === listKey ? shownSpans : 0; listKey = key; shownSpans = 0; // after an edit the page keeps its length, so the place isn't lost
+  $('list').innerHTML = es.length ? '' : `<div class="none"><b>${q ? 'No matches' : cas ? 'No CAS entries here' : `Nothing from ${year} or before`}</b>${q ? 'Try another word.' : cas ? 'Open a Work entry and switch on CAS to collect it here with its certificate.' : 'Entries you keep will appear here by month.'}</div>`;
+  moreTimeline(least);
 };
+$('main').addEventListener('scroll', () => { const m = $('main'); if (tab === 'timeline' && shownSpans < spans.length && m.scrollHeight - m.scrollTop - m.clientHeight < 1600) moreTimeline(0); }, { passive: true });
 $('find').oninput = drawTimeline; $('from').onchange = $('to').onchange = $('casOnly').onchange = drawTimeline;
 $('filter').onclick = e => { const f = e.target.dataset.f; if (f != null) { filter = f; drawTimeline(); } };
 $('casCopy').onclick = async () => {
@@ -196,7 +208,7 @@ const memory = () => { const t = iso(), xs = live().filter(e => daysAgo(e.date) 
 const wordToday = m => { const t = iso(), xs = words().filter(e => daysAgo(e.date) > 6); if (!xs.length || (m && (D(m) && m.date.slice(5) === t.slice(5) || chance('w' + t) > .34))) return null; return draws(xs, 'w' + t, 1)[0]; };
 /* A year keeps its own page: a name, five defining moments, and a letter to open the next December. */
 const yid = y => 'year-' + y, yearDoc = y => { const d = entries.get(yid(y)); return d && !d.deleted ? d : null; };
-const five = y => new Set((yearDoc(y)?.five || []).filter(id => entries.get(id) && !entries.get(id).deleted));
+const five = y => new Set((yearDoc(y)?.five || []).filter(id => entries.get(id) && !entries.get(id).deleted && entries.get(id).kind !== 'thought'));
 const fiveOf = y => [...five(y)].map(id => entries.get(id)).sort((a, b) => -byNew(a, b));
 const saveYear = async (y, patch) => { const was = entries.get(yid(y)), next = clean({ made: Date.now(), ...was, ...patch, deleted: false, id: yid(y), kind: 'year', date: y + '-12-31' }); if (was?.sha) next.sha = was.sha; await saveEntry(next); };
 const inWindow = y => iso() >= y + '-12-10' && iso() <= y + 1 + '-01-31', opened = y => iso() >= y + 1 + '-12-01';
@@ -204,7 +216,7 @@ const inWindow = y => iso() >= y + '-12-10' && iso() <= y + 1 + '-01-31', opened
 const size = (e, f) => f.has(e.id) ? 3 : e.star ? 2 : 1;
 const stackOf = (b, f, two) => { let n = 0, half = false; for (const e of b) { const u = size(e, f); if (two && u === 1) { if (!half) n++; half = !half; } else { n += u; half = false; } } return n; };
 let fall = true, today = null, month = null, only = '';
-const TONE = { sport: ['#6FCF9B', '#5DBD89', '#83DCAC'], life: ['#FF8A73', '#F0775F', '#FF9F8B'], work: ['#6E9BFF', '#5C89F2', '#86ADFF'] };
+const TONE = { sport: ['#86D9A8', '#70CB96', '#9AE3B8'], life: ['#FF9674', '#F98560', '#FFA98C'], work: ['#78C2F7', '#5FB2EE', '#93D0FB'] };
 const drawLook = () => {
   const now = new Date(), es = live().filter(e => Y(e) === year).sort((a, b) => -byNew(a, b)), by = MON.map((_, m) => es.filter(e => M(e) === m));
   const n = es.length, sp = es.some(e => e.kind === 'sport'), doc = yearDoc(year), f = five(year);
@@ -333,7 +345,7 @@ const reel = (items, start = 0, other) => {
   if (!d.open) d.showModal(); r.scrollLeft = start * r.clientWidth; settle(); r.focus({ preventScroll: true });
 };
 /* Tapping anything opens it to be read, with its neighbours a swipe away. */
-const openMemory = o => { const id = o.dataset.open, box = o.closest('#list, #stars'), ids = box ? [...box.querySelectorAll('[data-open]')].map(b => b.dataset.open) : live().filter(e => Y(e) === Y(entries.get(id))).sort((a, b) => -byNew(a, b)).map(e => e.id), xs = ids.map(i => entries.get(i)).filter(Boolean); reel(xs.map(leaf), Math.max(0, xs.findIndex(e => e.id === id))); };
+const openMemory = o => { const id = o.dataset.open, box = o.closest('#list, #stars'), ids = o.closest('#list') ? listed : box ? [...box.querySelectorAll('[data-open]')].map(b => b.dataset.open) : live().filter(e => Y(e) === Y(entries.get(id))).sort((a, b) => -byNew(a, b)).map(e => e.id), xs = ids.map(i => entries.get(i)).filter(Boolean); reel(xs.map(leaf), Math.max(0, xs.findIndex(e => e.id === id))); };
 const cover = (name, es, sub = '') => page('cover', `${heap(es, 70)}<div><strong>${esc(name)}</strong>${sub ? `<p>${esc(sub)}</p>` : ''}</div>`);
 const list5 = es => `<ul>${es.map(e => `<li>${dot(e)}<span>${esc(title(e))}</span></li>`).join('')}</ul>`;
 const recap = r => reel([cover(r.name, r.es), ...r.es.map(leaf)]);
@@ -385,7 +397,7 @@ const openEntry = id => {
   const e = entries.get(id); if (!e) return; if (e.kind === 'sport') return openSession(e); if (e.kind === 'thought') return openWord(e); const d = $('entry'); let ph = [...e.photos], k = e.kind;
   d.innerHTML = `<form><div class="bar" style="margin-bottom:-8px"><button type="button" data-x>Cancel</button><b>Entry</b><button>Save</button></div>
   <label for="eText" class="hide">What happened</label><textarea id="eText" rows="2" maxlength="2000" placeholder="What happened">${esc(e.text)}</textarea>
-  <div class="seg" role="group" aria-label="Section"><button type="button" data-k="life">Life</button><button type="button" data-k="work">Work</button></div>
+  <div class="seg" role="group" aria-label="Section"><button type="button" data-k="life">Life</button><button type="button" data-k="work">Work</button><button type="button" data-k="thought">Words</button></div>
   <div class="thumbs" id="ePh"></div><label class="addp" for="ePics">${ic('photo')}<span id="ePicText"></span></label><input type="file" id="ePics" accept="image/*" multiple class="hide">
   <div class="cells"><label for="eDate">Date<input type="date" id="eDate" required value="${e.date.length === 7 ? e.date + '-01' : e.date}"></label><label for="eEnd">Until<input type="date" id="eEnd" value="${e.end.length === 10 ? e.end : ''}"></label><label for="eMonth">Month only<input type="checkbox" id="eMonth"${e.date.length === 7 ? ' checked' : ''}></label></div>
   <div class="cells"><label for="eStar">Highlight of the year<input type="checkbox" id="eStar"${e.star ? ' checked' : ''}></label><label for="eCas" id="casTick">Counts for CAS<input type="checkbox" id="eCas"${e.cas ? ' checked' : ''}></label></div>
@@ -404,28 +416,46 @@ const openEntry = id => {
   d.querySelector('form').onsubmit = async ev => {
     ev.preventDefault(); const dt = $('eDate').value, only = $('eMonth').checked; let end = $('eEnd').value;
     if (!isDate(dt)) return; if (end && (only || end <= dt)) { if (end < dt && !only) return toast('The end date is before the start'); end = ''; }
-    try { await saveEntry({ ...entries.get(id), kind: k, text: $('eText').value.trim(), date: only ? dt.slice(0, 7) : dt, end, star: $('eStar').checked, cas: k === 'work' && $('eCas').checked, type: $('eType').value, role: $('eRole').value.trim(), org: $('eOrg').value.trim(), level: $('eLevel').value, note: $('eNote').value.trim(), photos: ph, who: names($('eWho').value), later: (e.later || []).map((l, i) => ({ at: l.at, text: $('eL' + i).value.trim() })).filter(l => l.text) }); } catch { return oops(); }
-    d.close(); draw(); sync();
+    const old = { ...entries.get(id) }, turn = k === 'thought' ? toWord : x => x;
+    try { await saveEntry(turn({ ...entries.get(id), kind: k, text: $('eText').value.trim(), date: only ? dt.slice(0, 7) : dt, end, star: $('eStar').checked, cas: k === 'work' && $('eCas').checked, type: $('eType').value, role: $('eRole').value.trim(), org: $('eOrg').value.trim(), level: $('eLevel').value, note: $('eNote').value.trim(), photos: ph, who: names($('eWho').value), later: (e.later || []).map((l, i) => ({ at: l.at, text: $('eL' + i).value.trim() })).filter(l => l.text) })); } catch { return oops(); }
+    d.close(); draw(); sync(); if (k === 'thought') moved([old], k);
   };
   d.showModal(); d.scrollTop = 0;
 };
 
 /* ---------- quotes and thoughts ---------- */
+/* One to come back to at the top, a different one each time the page is opened. */
+let featured = '', lately = [];
+const feature = () => { const ws = words(), old = ws.filter(e => daysAgo(e.date) > 6), pool = old.length > 1 ? old : ws, keep = Math.min(40, Math.floor(pool.length / 2)); lately = lately.slice(0, keep); const xs = pool.filter(e => !lately.includes(e.id)); featured = ws.length > 1 && xs.length ? xs[Math.floor(Math.random() * xs.length)].id : ''; if (featured) { lately.unshift(featured); try { localStorage.setItem('kept-featured', JSON.stringify(lately.slice(0, 40))); } catch {} } };
+try { lately = JSON.parse(localStorage.getItem('kept-featured') || '[]').filter(okId); } catch {}
+/* Moving between Words and the years. A memory is a line with its full text kept inside; Words holds the text whole. */
+const toMemory = (e, kind) => { const text = [e.text, e.by && '— ' + e.by].filter(Boolean).join('\n'), line = lineOf(e.text), first = e.text.split('\n').find(x => x.trim()) || ''; return { ...e, kind, text: line, note: line === first.trim() ? text.slice(text.indexOf(first) + first.length).trim() : text, by: '', placed: true }; };
+const toWord = e => { const flat = x => x.replace(/\s+/g, ' ').trim(), t = e.text.replace(/…$/, ''), full = !e.note ? e.text : flat(e.note).startsWith(flat(t)) ? e.note : [e.text, e.note].filter(Boolean).join('\n\n'), [said, by] = saidBy(full); return { ...e, kind: 'thought', text: by ? said : full, by: sayer(by), note: '', placed: true }; };
+const moved = (was, kind) => { const n = was.length; toast(`${n === 1 ? 'Moved' : n + ' moved'} to ${NAME[kind]}`, ['Undo', async () => { try { for (const o of was) { const cur = entries.get(o.id); await saveEntry({ ...o, sha: cur.sha, updated: cur.updated, dirty: true }); } } catch { return oops(); } draw(); sync(); }]); };
+let picking = null; // the ids ticked while choosing several
+const drawPicking = () => { document.body.classList.toggle('picking', !!picking); $('wBar').hidden = !picking; $('wSelect').textContent = picking ? 'Cancel' : 'Select'; if (!picking) return; const n = picking.size; $('wCount').textContent = n ? `Move ${n} to` : 'Tap the ones to move'; $('wBar').querySelectorAll('[data-move]').forEach(b => b.disabled = !n); document.querySelectorAll('#wList [data-word]').forEach(b => b.setAttribute('aria-pressed', picking.has(b.dataset.word))); };
+const stopPicking = () => { picking = null; drawWords(); };
+$('wSelect').onclick = () => { picking = picking ? null : new Set(); drawWords(); };
+$('wBar').onclick = async ev => { const b = ev.target.closest('button'); if (!b || !picking) return; if ('all' in b.dataset) { const ids = [...document.querySelectorAll('#wList [data-word]')].map(x => x.dataset.word), every = ids.every(i => picking.has(i)); ids.forEach(i => every ? picking.delete(i) : picking.add(i)); return drawPicking(); }
+  const kind = b.dataset.move, was = [...picking].map(i => entries.get(i)).filter(e => e && !e.deleted); if (!was.length) return; $('wBar').querySelectorAll('button').forEach(x => x.disabled = true); const done = [];
+  try { for (const e of was) { const old = { ...e }; await saveEntry(toMemory(e, kind)); done.push(old); } } catch { oops(); } $('wBar').querySelectorAll('button').forEach(x => x.disabled = false); stopPicking(); if (done.length) moved(done, kind); sync(); };
 const drawWords = () => {
   const q = $('wFind').value.trim().toLowerCase(), every = words(), es = every.filter(e => !q || (headOf(e) + ' ' + e.text).toLowerCase().includes(q)).sort(byNew);
-  $('wTop').hidden = !every.length; const found = findNames(), sure = found.filter(g => g.sure), n = sure.reduce((t, g) => t + g.es.length, 0), labels = sure.some(g => g.mode === 'label'), heads = sure.some(g => g.mode === 'name'), said = sure.slice(0, 3).map(g => g.name);
-  $('wNames').innerHTML = n && !q ? `<button class="due" data-names><span><strong>${count(n, 'entry', 'entries')} ${n === 1 ? 'starts' : 'start'} with a ${labels && heads ? 'name or a label' : labels ? 'label' : 'heading'}</strong><small>${esc(sure.length > 3 ? said.join(', ') + ' and more' : and(said))}. Look them over and tidy them in one go.</small></span>${ic('right')}</button>` : '';
-  $('wEnd').innerHTML = q ? '' : (found.length && !n ? '<button class="text" data-names>Look over the first lines</button>' : '') + (lastNames ? '<button class="text" data-unname>Undo the last tidy-up</button>' : '');
-  $('wList').innerHTML = es.length ? es.map(e => `<button class="word" data-word="${esc(e.id)}"><h2>${esc(headOf(e))}</h2>${e.text ? `<p>${esc(e.text)}</p>` : ''}${e.photos[0] ? img(e.photos[0]) : ''}<small>${esc(fullDate(e.date))}</small></button>`).join('')
+  $('wTop').hidden = $('wSelect').hidden = !every.length; const f = entries.get(featured); $('wPick').innerHTML = f && f.kind === 'thought' && !f.deleted && !q && !picking ? `<button class="pick" data-word="${esc(f.id)}">${ic('quote')}<strong>${esc(f.text || 'A photo')}</strong><span>${esc(headOf(f))}<small>${esc(cap(since(f.date)))}</small></span></button>` : '';
+  const found = findNames(), sure = found.filter(g => g.sure), n = sure.reduce((t, g) => t + g.es.length, 0), labels = sure.some(g => g.mode === 'label'), heads = sure.some(g => g.mode === 'name'), said = sure.slice(0, 3).map(g => g.name);
+  $('wNames').innerHTML = n && !q && !picking ? `<button class="due" data-names><span><strong>${count(n, 'entry', 'entries')} ${n === 1 ? 'starts' : 'start'} with a ${labels && heads ? 'name or a label' : labels ? 'label' : 'heading'}</strong><small>${esc(sure.length > 3 ? said.join(', ') + ' and more' : and(said))}. Look them over and tidy them in one go.</small></span>${ic('right')}</button>` : '';
+  $('wEnd').innerHTML = q || picking ? '' : (found.length && !n ? '<button class="text" data-names>Look over the first lines</button>' : '') + (lastNames ? '<button class="text" data-unname>Undo the last tidy-up</button>' : '');
+  $('wList').innerHTML = es.length ? es.map(e => `<button class="word" data-word="${esc(e.id)}"><h2>${esc(headOf(e))}</h2>${e.text ? `<p>${esc(e.text)}</p>` : ''}${e.photos[0] ? img(e.photos[0]) : ''}<small>${esc(fullDate(e.date))}</small><b class="tk">${ic('tick')}</b></button>`).join('')
     : every.length ? '<div class="none"><b>No matches</b>Try another word.</div>'
     : '<p class="start">Words worth coming back to</p><p class="soft">Keep a quote or a thought of your own with the plus button. A quote is headed by whoever said it. Your own go under Thoughts.</p><button class="glass" data-journal>Bring in from Apple Journal</button>';
-  paint($('wList'));
+  paintNear($('wList')); drawPicking();
 };
 $('wFind').oninput = drawWords;
-document.addEventListener('click', ev => { const b = ev.target.closest('[data-word]'); if (!b) return; const id = b.dataset.word, ids = b.closest('#wList') ? [...$('wList').querySelectorAll('[data-word]')].map(x => x.dataset.word) : words().sort(byNew).map(e => e.id); reel(ids.map(i => wordLeaf(entries.get(i))), Math.max(0, ids.indexOf(id))); });
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-word]'); if (!b) return; const id = b.dataset.word; if (picking) { picking.has(id) ? picking.delete(id) : picking.add(id); return drawPicking(); } const ids = b.closest('#wList') ? [...$('wList').querySelectorAll('[data-word]')].map(x => x.dataset.word) : words().sort(byNew).map(e => e.id); reel(ids.map(i => wordLeaf(entries.get(i))), Math.max(0, ids.indexOf(id))); });
 const openWord = e => {
-  const id = e.id, d = $('entry'); let ph = [...e.photos];
+  const id = e.id, d = $('entry'); let ph = [...e.photos], k = 'thought';
   d.innerHTML = `<form autocomplete="off"><div class="bar" style="margin-bottom:-8px"><button type="button" data-x>Cancel</button><b>Edit</b><button>Save</button></div>
+  <div class="seg" role="group" aria-label="Section"><button type="button" data-k="life" aria-pressed="false">Life</button><button type="button" data-k="work" aria-pressed="false">Work</button><button type="button" data-k="thought" aria-pressed="true">Words</button></div>
   <label for="wText" class="hide">Quote or thought</label><textarea id="wText" rows="8" maxlength="100000" placeholder="A quote, or a thought of your own">${esc(e.text)}</textarea>
   <div class="cells"><label for="wBy">Who said it<input id="wBy" maxlength="200" autocapitalize="words" list="sayers" placeholder="Empty if it’s yours" value="${esc(e.by)}"></label><label for="wDate">Date<input type="date" id="wDate" required value="${e.date.length === 7 ? e.date + '-01' : e.date}"></label></div>
   <div class="thumbs" id="wPh"></div><label class="addp" for="wPics">${ic('photo')}Add photos</label><input type="file" id="wPics" accept="image/*" multiple class="hide">
@@ -433,12 +463,13 @@ const openWord = e => {
   const pics = () => { $('wPh').innerHTML = thumbs(ph); paint($('wPh')); }; pics();
   $('wPics').onchange = async () => { const f = [...$('wPics').files]; $('wPics').value = ''; ph.push(...await addPhotos(f)); pics(); };
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return;
-    if ('x' in b.dataset) d.close(); else if (b.dataset.rm != null) { ph.splice(+b.dataset.rm, 1); pics(); }
+    if ('x' in b.dataset) d.close(); else if (b.dataset.k) { k = b.dataset.k; d.querySelectorAll('[data-k]').forEach(x => x.setAttribute('aria-pressed', x === b)); } else if (b.dataset.rm != null) { ph.splice(+b.dataset.rm, 1); pics(); }
     else if (b.id === 'wDel') { const mark = async del => { try { await saveEntry({ ...entries.get(id), deleted: del }); } catch { return oops(); } draw(); sync(); }; d.close(); await mark(true); toast('Deleted', ['Undo', () => mark(false)]); } };
   d.querySelector('form').onsubmit = async ev => {
     ev.preventDefault(); const text = $('wText').value.trim(), dt = $('wDate').value; if (!text && !ph.length) return toast('There’s nothing here to keep'); if (!isDate(dt)) return;
     const date = e.date.length === 7 && dt === e.date + '-01' ? e.date : dt; // a month without a day stays that way unless changed
-    try { await saveEntry({ ...entries.get(id), text, by: sayer($('wBy').value), date, photos: ph }); } catch { return oops(); } d.close(); draw(); sync();
+    const old = { ...entries.get(id) }, next = { ...old, text, by: sayer($('wBy').value), date, photos: ph };
+    try { await saveEntry(k === 'thought' ? next : toMemory(next, k)); } catch { return oops(); } d.close(); draw(); sync(); if (k !== 'thought') moved([old], k);
   };
   d.showModal(); d.scrollTop = 0;
 };
@@ -655,7 +686,7 @@ const findNames = () => {
   const known = authors(), by = new Map(), flat = s => s.replace(/\s+/g, ' ').trim();
   for (const e of kept()) {
     const mine = e.kind === 'thought'; let s = e.text;
-    if (!mine) { if (e.kind === 'sport' || !e.id.startsWith('aj-') || e.cas || e.who?.length || e.later?.length || five(Y(e)).has(e.id)) continue; if (e.note) s = flat(e.note).startsWith(flat(e.text).replace(/…$/, '')) ? e.note : e.text + '\n\n' + e.note; }
+    if (!mine) { if (e.kind === 'sport' || e.placed || !e.id.startsWith('aj-') || e.cas || e.who?.length || e.later?.length || five(Y(e)).has(e.id)) continue; if (e.note) s = flat(e.note).startsWith(flat(e.text).replace(/…$/, '')) ? e.note : e.text + '\n\n' + e.note; }
     const o = opening(s); if (!o) continue; let k = sort(o.name, known); const said = mine ? sayer(e.by) : ''; if (said && k !== 'label') continue;
     const short = o.name.length <= 30 && o.name.split(' ').length <= 3 && !/[.!?,;…"“”]$/.test(s.split('\n')[0].trim()) && !/^\p{Ll}/u.test(o.rest);
     if (!k && !(mine ? short : nameLike(o.name, known) === 1)) continue;
@@ -894,14 +925,14 @@ const years = () => { const n = new Date().getFullYear(); document.querySelector
 const draw = () => { years(); drawStatus(); ({ timeline: drawTimeline, look: drawLook, sport: drawSport, words: drawWords })[tab](); };
 const TABS = ['look', 'timeline', 'words', 'sport'];
 const go = t => {
-  const turn = () => { tab = t; toastEl.hidden = true; if (t === 'look') { fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s === 'words' ? 'words-page' : s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
+  const turn = () => { tab = t; toastEl.hidden = true; picking = null; document.body.classList.remove('picking'); $('wBar').hidden = true; listKey = ''; if (t === 'words') feature(); if (t === 'look') { fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s === 'words' ? 'words-page' : s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
   if (t !== tab && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches) document.startViewTransition(turn); else turn();
 };
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go(b.dataset.tab));
 document.addEventListener('click', e => { const o = e.target.closest('[data-open]'), y = e.target.closest('[data-y]'); if (o) { const e = entries.get(o.dataset.open); if (tab === 'sport' || e?.kind === 'sport' && !e.star || (tab === 'timeline' && filter === 'work' && $('casOnly').checked)) openEntry(o.dataset.open); else openMemory(o); } if (y) { year += +y.dataset.y; fall = true; month = picked = null; draw(); } });
 addEventListener('online', () => sync());
 let left = 0, day = iso(); // a date picked for backfilling doesn't linger into the next day's entries
-document.addEventListener('visibilitychange', () => { if (document.hidden) { left = Date.now(); if ($('ritual').open) $('ritual').keep(); } else { if (Date.now() - left > 18e5 && !$('line').value && !fresh.length) when = ''; if ($('compose').open) drawAdd(); if (day !== iso()) { day = iso(); picked = null; if (!document.querySelector('dialog[open]')) draw(); } if (pending() || state) sync(); else drawStatus(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { left = Date.now(); if ($('ritual').open) $('ritual').keep(); } else { if (Date.now() - left > 18e5 && !$('line').value && !fresh.length) when = ''; if ($('compose').open) drawAdd(); if (day !== iso()) { day = iso(); picked = null; if (!document.querySelector('dialog[open]')) draw(); } if (tab === 'words' && !picking && !document.querySelector('dialog[open]') && Date.now() - left > 60000) { feature(); if ($('main').scrollTop < 400) drawWords(); } if (pending() || state) sync(); else drawStatus(); } });
 
 (async () => {
   try { idb = await openDb(); for (const e of await all('entries')) entries.set(e.id, e); conf = await get('meta', 'conf') || null; last = await get('meta', 'last') || 0; declined = new Set(await get('meta', 'names-no') || []); lastNames = await get('meta', 'names-undo') || null; learned = new Set(await get('meta', 'labels') || []); }

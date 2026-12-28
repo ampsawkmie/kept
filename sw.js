@@ -1,6 +1,6 @@
 // Keeps the app itself on the phone so it opens offline.
 // Shows the saved copy at once and fetches any newer one for next time.
-const CACHE = 'kept-app-13';
+const CACHE = 'kept-app-14';
 const FILES = ['./', 'index.html', 'app.js', 'style.css', 'font.woff2', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
