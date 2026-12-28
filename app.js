@@ -76,12 +76,14 @@ const clean = o => o && okId(o.id) && isDate(o.date) ? {
 /* ---------- if the app closes by itself ---------- */
 /* An iPhone ends a page without warning when something goes wrong, and starts it again. A short trail of steps, with no
    words or pictures in it, is kept on the phone so the next start can tell, go back to the same place and say what it was doing. */
-const VERSION = 16, began = Date.now();
+const VERSION = 17, began = Date.now();
 const recall = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, jot = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const before = recall('kept-trail'), fell = before?.open === true && Array.isArray(before.lines) ? before : null;
 const trail = { v: VERSION, at: new Date().toISOString(), open: !document.hidden, reading: '', tab: 'look', lines: [] };
 const step = (what, more) => { trail.lines.push(`${((Date.now() - began) / 1000).toFixed(1)}s ${what}`); trail.lines = trail.lines.slice(-24); Object.assign(trail, more); jot('kept-trail', trail); };
-if (fell) { jot('kept-fell', fell); if (fell.reading) jot('kept-plain', 1); }
+if (recall('kept-v') !== VERSION) { jot('kept-v', VERSION); jot('kept-plain'); jot('kept-simple'); } // a new version gets a fresh try
+if (fell) { jot('kept-fell', fell); if (fell.reading && fell.v === VERSION) jot(fell.tab === 'words' ? 'kept-simple' : 'kept-plain', 1); }
+let simple = !!recall('kept-simple'); // after a fall while reading in Words, they open on the edit page, which is built quite differently
 let noPics = !!recall('kept-plain'); // after a fall in the reader, pictures wait there until asked for
 const awake = on => { if (trail.open !== on) step(on ? 'back in front' : 'put away', { open: on }); };
 addEventListener('pagehide', () => awake(false)); addEventListener('pageshow', () => awake(!document.hidden)); document.addEventListener('visibilitychange', () => awake(!document.hidden));
@@ -396,7 +398,8 @@ const reel = (items, start = 0, other) => {
     else if ('ask' in b.dataset) ask(e, () => { const n = leaf(entries.get(e.id)); items[at].html = n.html; fill(at); r.children[at].classList.add('seen'); toast('Added to this memory'); });
     else if (b.dataset.ritual) { d.close(); ritual(+b.dataset.ritual); }
     else if ('star' in b.dataset) { try { await saveEntry({ ...e, star: !e.star }); } catch { return oops(); } starred(); toast(e.star ? 'No longer a highlight' : 'Added to your highlights'); sync(); } };
-  if (!d.open) d.showModal(); r.scrollLeft = start * r.clientWidth; settle(); r.focus({ preventScroll: true });
+  if (!d.open) d.showModal(); step('reader open'); r.scrollLeft = start * r.clientWidth; settle(); r.focus({ preventScroll: true }); step('page filled');
+  requestAnimationFrame(() => setTimeout(() => { if (d.open) step('page drawn'); })); setTimeout(() => { if (d.open) step('fine after 1.5s'); }, 1500);
 };
 /* Tapping anything opens it to be read, with its neighbours a swipe away. */
 const openMemory = o => { const id = o.dataset.open, box = o.closest('#list, #stars'), ids = o.closest('#list') ? listed : box ? [...box.querySelectorAll('[data-open]')].map(b => b.dataset.open) : live().filter(e => Y(e) === Y(entries.get(id))).sort((a, b) => -byNew(a, b)).map(e => e.id), xs = ids.map(i => entries.get(i)).filter(Boolean); reel(xs.map(leaf), Math.max(0, xs.findIndex(e => e.id === id))); };
@@ -486,7 +489,7 @@ try { lately = JSON.parse(localStorage.getItem('kept-featured') || '[]').filter(
 const toMemory = (e, kind) => { const text = [e.text, e.by && '— ' + e.by].filter(Boolean).join('\n'), line = lineOf(e.text), first = e.text.split('\n').find(x => x.trim()) || ''; return { ...e, kind, text: line, note: line === first.trim() ? text.slice(text.indexOf(first) + first.length).trim() : text, by: '', placed: true }; };
 const toWord = e => { const flat = x => x.replace(/\s+/g, ' ').trim(), t = e.text.replace(/…$/, ''), full = !e.note ? e.text : flat(e.note).startsWith(flat(t)) ? e.note : [e.text, e.note].filter(Boolean).join('\n\n'), [said, by] = saidBy(full); return { ...e, kind: 'thought', text: by ? said : full, by: sayer(by), note: '', placed: true }; };
 const moved = (was, kind) => { const n = was.length; toast(`${n === 1 ? 'Moved' : n + ' moved'} to ${NAME[kind]}`, ['Undo', async () => { try { for (const o of was) { const cur = entries.get(o.id); await saveEntry({ ...o, sha: cur.sha, updated: cur.updated, dirty: true }); } } catch { return oops(); } draw(); sync(); }]); };
-let picking = null; // the ids ticked while choosing several
+let tapping = false, picking = null; // the ids ticked while choosing several
 const drawPicking = () => { document.body.classList.toggle('picking', !!picking); $('wBar').hidden = !picking; $('wSelect').textContent = picking ? 'Cancel' : 'Select'; if (!picking) return; const n = picking.size; $('wCount').textContent = n ? `Move ${n} to` : 'Tap the ones to move'; $('wBar').querySelectorAll('[data-move]').forEach(b => b.disabled = !n); document.querySelectorAll('#wList [data-word]').forEach(b => b.setAttribute('aria-pressed', picking.has(b.dataset.word))); };
 const stopPicking = () => { picking = null; drawWords(); };
 $('wSelect').onclick = () => { picking = picking ? null : new Set(); drawWords(); };
@@ -505,7 +508,13 @@ const drawWords = () => {
   paintNear($('wList')); drawPicking();
 };
 $('wFind').oninput = drawWords;
-document.addEventListener('click', ev => { const b = ev.target.closest('[data-word]'); if (!b) return; const id = b.dataset.word; if (picking) { picking.has(id) ? picking.delete(id) : picking.add(id); return drawPicking(); } const ids = b.closest('#wList') ? [...$('wList').querySelectorAll('[data-word]')].map(x => x.dataset.word) : words().sort(byNew).map(e => e.id); reel(ids.map(i => wordLeaf(entries.get(i))), Math.max(0, ids.indexOf(id))); });
+document.addEventListener('click', ev => { const b = ev.target.closest('[data-word]'); if (!b) return; const id = b.dataset.word; if (picking) { picking.has(id) ? picking.delete(id) : picking.add(id); return drawPicking(); } if (tapping) return;
+  /* An iPhone closed the app when a post was opened straight from a tap on its picture, so the tap is allowed to finish first.
+     Only the nearest pages are handed to the reader, as the whole of Words can be hundreds. */
+  tapping = true; step(`tapped ${ev.target.tagName} in ${b.className}`); document.activeElement?.blur?.();
+  setTimeout(() => { tapping = false; if (document.querySelector('dialog[open]') || tab !== 'words') return; const e = entries.get(id); if (!e) return; if (simple) { step('edit page instead', { reading: id }); return openWord(e); }
+    const ids = b.isConnected && b.closest('#wList') ? [...$('wList').querySelectorAll('[data-word]')].map(x => x.dataset.word) : words().sort(byNew).map(e => e.id), at = Math.max(0, ids.indexOf(id)), from = Math.max(0, at - 20);
+    reel(ids.slice(from, at + 21).map(i => wordLeaf(entries.get(i))), at - from); }, 80); });
 const openWord = e => {
   const id = e.id, d = $('entry'); let ph = [...e.photos], k = 'thought';
   d.innerHTML = `<form autocomplete="off"><div class="bar" style="margin-bottom:-8px"><button type="button" data-x>Cancel</button><b>Edit</b><button>Save</button></div>
@@ -525,7 +534,7 @@ const openWord = e => {
     const old = { ...entries.get(id) }, next = { ...old, text, by: sayer($('wBy').value), date, photos: ph };
     try { await saveEntry(k === 'thought' ? next : toMemory(next, k)); } catch { return oops(); } d.close(); draw(); sync(); if (k !== 'thought') moved([old], k);
   };
-  d.showModal(); d.scrollTop = 0;
+  d.onclose = () => step('edit page closed', { reading: '' }); d.showModal(); d.scrollTop = 0; step('edit page open');
 };
 
 /* ---------- Activity ---------- */
@@ -997,7 +1006,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { lef
   if (!dated().some(e => Y(e) === year) && dated().length) year = Math.max(...dated().map(Y));
   step(`${count(entries.size, 'entry', 'entries')}, ${conf ? 'backup on' : 'no backup'}`);
   go(fell && TABS.includes(fell.tab) ? fell.tab : 'look'); sync();
-  if (fell) { $('fell').innerHTML = `<div class="fell"><strong>Kept closed by itself</strong><p>${fell.reading ? 'It happened while a post was open. Posts now open without their picture until you ask for it, so you can read, edit and move them.' : 'You’re back where you were.'} Nothing you saved is lost.</p><div class="acts"><button data-fell>What happened</button><button data-unfell>Hide</button></div></div>`;
+  if (fell) { $('fell').innerHTML = `<div class="fell"><strong>Kept closed by itself</strong><p>${simple && fell.tab === 'words' ? 'It happened while a post was open. Words now open on their edit page, so you can read, change and move them.' : fell.reading ? 'It happened while a post was open. Posts now open without their picture until you ask for it, so you can read, edit and move them.' : 'You’re back where you were.'} Nothing you saved is lost.</p><div class="acts"><button data-fell>What happened</button><button data-unfell>Hide</button></div></div>`;
     if (fell.reading) setTimeout(() => { const b = document.querySelector(`#wList [data-word="${CSS.escape(fell.reading)}"], #list [data-open="${CSS.escape(fell.reading)}"]`); if (b) { b.scrollIntoView({ block: 'center' }); $('main').scrollTop -= 1; toast('This is the one you were opening'); } }, 700); }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
