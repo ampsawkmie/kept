@@ -65,7 +65,7 @@ const names = v => { const known = new Map(); for (const e of entries.values()) 
 const and = xs => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs.at(-1);
 const clean = o => o && okId(o.id) && isDate(o.date) ? {
   id: o.id, kind: ['work', 'sport', 'year', 'thought'].includes(o.kind) ? o.kind : 'life', text: str(o.text, o.kind === 'thought' ? 100000 : 2000), date: o.date, end: isDate(o.end) ? o.end : '',
-  note: str(o.note, 100000), star: !!o.star, ...(o.placed ? { placed: true } : {}), cas: !!o.cas, type: str(o.type, 80), role: str(o.role, 200), org: str(o.org, 200), level: str(o.level, 40),
+  note: str(o.note, 100000), star: !!o.star, ...(o.placed ? { placed: true } : {}), ...(o.fav ? { fav: true } : {}), ...(Array.isArray(o.words) && o.words.some(okId) ? { words: [...new Set(o.words.filter(okId))].slice(0, 50) } : {}), cas: !!o.cas, type: str(o.type, 80), role: str(o.role, 200), org: str(o.org, 200), level: str(o.level, 40),
   photos: (Array.isArray(o.photos) ? o.photos : []).filter(okId), made: +o.made || 0, updated: +o.updated || 0, deleted: !!o.deleted,
   who: names(Array.isArray(o.who) ? o.who : []), later: (Array.isArray(o.later) ? o.later : []).filter(l => l && isDate(l.at) && str(l.text)).slice(0, 50).map(l => ({ at: l.at, text: str(l.text, 4000) })),
   ...(o.kind === 'thought' ? { by: sayer(o.by) } : {}),
@@ -76,7 +76,7 @@ const clean = o => o && okId(o.id) && isDate(o.date) ? {
 /* ---------- if the app closes by itself ---------- */
 /* An iPhone ends a page without warning when something goes wrong, and starts it again. A short trail of steps, with no
    words or pictures in it, is kept on the phone so the next start can tell, go back to the same place and say what it was doing. */
-const VERSION = 18, RETRY = 17, began = Date.now();
+const VERSION = 19, RETRY = 17, began = Date.now();
 const recall = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, jot = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const before = recall('kept-trail'), fell = before?.open === true && Array.isArray(before.lines) ? before : null;
 const trail = { v: VERSION, at: new Date().toISOString(), open: !document.hidden, reading: '', tab: 'look', lines: [] };
@@ -89,7 +89,7 @@ const awake = on => { if (trail.open !== on) step(on ? 'back in front' : 'put aw
 addEventListener('pagehide', () => awake(false)); addEventListener('pageshow', () => awake(!document.hidden)); document.addEventListener('visibilitychange', () => awake(!document.hidden));
 addEventListener('error', e => step('error: ' + String(e.message).slice(0, 140))); addEventListener('unhandledrejection', e => step('error: ' + String(e.reason?.message || e.reason).slice(0, 140)));
 const fellText = f => [`Kept ${f.v}, started ${f.at}`, `Tab: ${f.tab}${f.reading ? ', reading a post' : ''}`, ...f.lines.map(String), navigator.userAgent].join('\n');
-const showFell = () => { const f = recall('kept-fell'); if (!f) return; const d = $('ready'); d.innerHTML = `<h1>What Kept was doing</h1><p class="soft">These steps hold none of your words or pictures. Copy them to pass them on.</p><pre class="steps">${esc(fellText(f))}</pre><div class="acts"><button class="go" data-copy>Copy</button><button data-x>Close</button></div>`;
+const showFell = () => { const f = recall('kept-fell'); if (!f) return; const d = $('ready'); d.innerHTML = `<h1>What Kept was doing</h1><p class="soft">These steps hold none of your words or pictures. Copy them to pass them on.</p><pre class="log">${esc(fellText(f))}</pre><div class="acts"><button class="go" data-copy>Copy</button><button data-x>Close</button></div>`;
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) return d.close(); try { await navigator.clipboard.writeText(fellText(f)); b.textContent = 'Copied'; } catch { getSelection().selectAllChildren(d.querySelector('pre')); } }; d.onclose = null; if (!d.open) d.showModal(); };
 document.addEventListener('click', e => { if (e.target.closest('[data-fell]')) showFell(); else if (e.target.closest('[data-unfell]')) $('fell').innerHTML = ''; });
 
@@ -209,7 +209,7 @@ $('keep').onclick = async () => {
   const e = clean({ id: newId(), kind, text, ...(kind === 'thought' ? { by: $('by').value } : { who: names($('who').value) }), date: when || iso(), photos: fresh, made: Date.now() });
   try { await saveEntry(e); } catch { saving = false; return oops(); }
   saving = false; $('line').value = $('who').value = $('by').value = ''; fresh = []; chosen = false; kind = 'life'; draft(); $('line').blur(); $('compose').close();
-  if (e.kind === 'thought') { $('wFind').value = ''; if (tab === 'words') draw(); else go('words'); $('main').scrollTop = 0; }
+  if (e.kind === 'thought') { $('wFind').value = ''; onlyFav = false; if (tab === 'words') draw(); else go('words'); $('main').scrollTop = 0; }
   else { year = Y(e); month = null; only = ''; picked = landed = e.id; if (tab === 'words') go('look'); else draw(); if (tab === 'look') $('main').scrollTop = 0; }
   toast('Kept', [e.kind === 'thought' ? 'Edit' : 'Add details', () => openEntry(e.id)], ['Undo', async () => {
     try { await saveEntry({ ...entries.get(e.id), deleted: true }); } catch { return oops(); } $('line').value = e.text; $('who').value = e.who.join(', '); $('by').value = e.by || ''; fresh = e.photos; kind = e.kind; chosen = true; draw(); draft(); sync(); compose(e.kind); }]);
@@ -254,9 +254,12 @@ const draws = (xs, seed, n) => xs.map(e => [chance(seed + e.id) ** (1 / weight(e
 /* The box at the top of Look back: a new random pick each time the page is opened. Three times in four a quote or a thought,
    otherwise an older entry, and nothing comes round again until many others have had a turn. */
 let shown = '', turned = (recall('kept-looked') || []).filter(okId);
-const repick = () => { const old = xs => { const o = xs.filter(e => daysAgo(e.date) > 6); return o.length ? o : []; }, ws = old(words()), ms = old(live()), pool = ws.length && (!ms.length || Math.random() < .75) ? ws : ms;
-  const rest = pool.filter(e => !turned.slice(0, Math.min(40, Math.floor(pool.length / 2))).includes(e.id) && (pool.length < 2 || e.id !== shown)); shown = draws(rest, Math.random() + 'l', 1)[0]?.id || '';
-  if (shown) { turned = [shown, ...turned.filter(i => i !== shown)].slice(0, 80); jot('kept-looked', turned); } };
+/* Two times in five a favourite, when there are any. The half of a pool seen most recently waits its turn. */
+const drawOne = (pool, seen, now) => { const from = xs => { const ids = new Set(xs.map(e => e.id)), wait = new Set(seen.filter(i => ids.has(i)).slice(0, Math.min(40, Math.floor(xs.length / 2)))); return draws(xs.filter(e => !wait.has(e.id) && e.id !== now), Math.random() + 'l', 1)[0]; };
+  const favs = pool.filter(e => e.fav); return (favs.length && Math.random() < .4 && from(favs)) || from(pool) || pool[0] || null; };
+const older = xs => xs.filter(e => daysAgo(e.date) > 6);
+const repick = () => { const ws = older(words()), ms = older(live()), e = drawOne(ws.length && (!ms.length || Math.random() < .75) ? ws : ms, turned, shown); shown = e?.id || '';
+  if (shown) { turned = [shown, ...turned.filter(i => i !== shown)].slice(0, 120); jot('kept-looked', turned); } };
 /* A year keeps its own page: a name, five defining moments, and a letter to open the next December. */
 const yid = y => 'year-' + y, yearDoc = y => { const d = entries.get(yid(y)); return d && !d.deleted ? d : null; };
 const five = y => new Set((yearDoc(y)?.five || []).filter(id => entries.get(id) && !entries.get(id).deleted && entries.get(id).kind !== 'thought'));
@@ -278,7 +281,7 @@ const drawLook = () => {
   const mail = yearDoc(now.getFullYear() - 1), back = entries.get(shown), pick = back && !back.deleted ? back : null, word = pick?.kind === 'thought' ? pick : null, today = word ? null : pick;
   $('memo').innerHTML = mail?.letter && !mail.read && opened(mail && now.getFullYear() - 1) ? `<button class="memo glass" data-letter="${now.getFullYear() - 1}"><i class="seal">${ic('mail')}</i><span><small>From you, a year ago</small><strong>Your letter is ready to open</strong></span>${ic('right')}</button>`
     : word ? `<button class="memo glass thought" data-word="${esc(word.id)}"><i>${ic('quote')}</i><span><small>${esc(headOf(word))}</small><strong>${esc(title(word))}</strong></span>${ic('right')}</button>`
-    : today ? `<button class="memo glass ${today.kind}" data-open="${esc(today.id)}">${today.photos[0] ? tiny(today.photos[0]) : '<i></i>'}<span><small>Remember this? ${cap(since(today.date))}</small><strong>${esc(title(today))}</strong></span>${ic('right')}</button>` : ''; paint($('memo'));
+    : today ? `<button class="memo glass ${today.kind}" data-open="${esc(today.id)}">${today.photos[0] ? tiny(today.photos[0]) : '<i></i>'}<span><small>Remember this? ${cap(since(today.date))}</small><strong>${esc(title(today))}</strong>${saidWith(today)[0] ? `<q>${esc(gist(saidWith(today)[0]))}</q>` : ''}</span>${ic('right')}</button>` : ''; paint($('memo'));
   if (!es.some(e => e.id === picked)) picked = null;
   // Tiles are as large as the fullest month allows. A very full year goes two abreast.
   const room = Math.min(360, Math.max(210, innerHeight * .34)), two = Math.max(...by.map(b => stackOf(b, f))) > 17, rows = Math.max(1, ...by.map(b => stackOf(b, f, two))), gap = two ? 2 : 3;
@@ -291,7 +294,7 @@ const drawLook = () => {
   }).join('');
   if (only === 'sport' && !sp) only = '';
   landed = null; paint(p); drawCard();
-  $('lookActs').hidden = !live().length; $('replay').hidden = $('pdf').hidden = !n; $('replay').querySelector('span').textContent = 'Replay ' + year;
+  $('lookActs').hidden = !live().length; $('hushed').hidden = !live().length && !words().length; $('replay').hidden = $('pdf').hidden = !n; $('replay').querySelector('span').textContent = 'Replay ' + year;
   const best = r => (r.es.find(e => five(Y(e)).has(e.id)) || r.es.find(e => e.star) || r.es.at(-1));
   const rs = periods(); $('recaps').innerHTML = rs.length ? `<h2>Look back on</h2><div class="shelf covers">${rs.map((r, i) => `<button data-recap="${i}">${r.pic ? img(r.pic) : heap(r.es, 18)}<span><strong>${r.name}</strong><small>${esc(title(best(r)))}</small></span></button>`).join('')}</div>` : ''; paintNear($('recaps'));
   const st = f.size ? fiveOf(year) : es.filter(e => e.star); $('stars').innerHTML = st.length ? `<h2>${f.size ? `The ${f.size === 5 ? 'five' : 'moments'} that made ${year}` : 'Highlights'}</h2><div class="shelf">` + st.map(e => `<button class="${e.kind}" data-open="${esc(e.id)}">${e.photos[0] ? img(e.photos[0]) : dot(e)}<span><strong>${esc(title(e))}</strong><small>${shortDate(e.date)}</small></span></button>`).join('') + '</div>' : ''; paintNear($('stars'));
@@ -365,8 +368,31 @@ const page = (cls, body) => ({ html: `<div class="slide say ${cls}">${body}</div
 /* Months later an entry can be asked what became of it. Not in the first two months, nor again within half a year. */
 const askable = e => daysAgo(e.date) >= 60 && !(e.later?.length && daysAgo(e.later.at(-1).at) < 180);
 const question = e => e.kind === 'work' ? 'What did this lead to?' : 'What do you remember most now?';
-const leaf = e => ({ e, html: `<div class="slide ${e.kind}">${e.photos[0] ? img(e.photos[0], title(e)) : ''}<div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong>${e.kind === 'sport' && sesSub(e) ? `<p>${esc(sesSub(e))}</p>` : ''}${[e.role, e.org].some(Boolean) ? `<p>${esc([e.role, e.org].filter(Boolean).join(', '))}</p>` : ''}${e.who?.length ? `<p>With ${esc(and(e.who))}</p>` : ''}${e.note || e.later?.length ? `<div class="story" tabindex="0">${e.note ? `<p>${esc(e.note)}</p>` : ''}${(e.later || []).map(l => `<p class="then"><b>${MON[+l.at.slice(5, 7) - 1]} ${l.at.slice(0, 4)}</b>${esc(l.text)}</p>`).join('')}</div>` : ''}<em>${cap(since(e.date))}</em>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${tiny(p)}</button>`).join('')}</div>` : ''}${askable(e) ? `<button class="askb" data-ask>${question(e)}</button>` : ''}</div></div>` });
-const wordLeaf = e => ({ e, html: `<div class="slide thought">${e.photos[0] ? img(e.photos[0], headOf(e)) : ''}<div><small>${dot(e)}${esc(fullDate(e.date))}</small><strong>${esc(headOf(e))}</strong><div class="story" tabindex="0"><p>${esc(e.text)}</p></div>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${tiny(p)}</button>`).join('')}</div>` : ''}</div></div>` });
+/* A memory can hold on to the words that belong with it. The memory keeps the list; the words look it up. */
+const saidWith = e => (e.words || []).map(i => entries.get(i)).filter(w => w && !w.deleted && w.kind === 'thought');
+const keptWith = w => dated().filter(e => e.words?.includes(w.id)).sort((a, b) => -byNew(a, b));
+const gist = e => e.kind === 'thought' ? e.text || 'A photo' : title(e);
+const ties = e => { const xs = e.kind === 'thought' ? keptWith(e) : saidWith(e); return xs.length ? `<div class="ties" tabindex="0">${xs.map(x => `<button class="tie ${x.kind}" data-tie="${esc(x.id)}">${x.kind === 'thought' ? ic('quote') : dot(x)}<span><b>${esc(gist(x))}</b><small>${x.kind === 'thought' ? esc(headOf(x)) : esc(fullDate(x.date))}</small></span></button>`).join('')}</div>` : ''; };
+const tieBtn = e => `<button class="askb" data-link>${ic('link')}${(e.kind === 'thought' ? keptWith(e) : saidWith(e)).length ? e.kind === 'thought' ? 'Change memories' : 'Change words' : e.kind === 'thought' ? 'Connect to a memory' : 'Add words'}</button>`;
+const leaf = e => ({ e, html: `<div class="slide ${e.kind}">${e.photos[0] ? img(e.photos[0], title(e)) : ''}<div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong>${e.kind === 'sport' && sesSub(e) ? `<p>${esc(sesSub(e))}</p>` : ''}${[e.role, e.org].some(Boolean) ? `<p>${esc([e.role, e.org].filter(Boolean).join(', '))}</p>` : ''}${e.who?.length ? `<p>With ${esc(and(e.who))}</p>` : ''}${e.note || e.later?.length ? `<div class="story" tabindex="0">${e.note ? `<p>${esc(e.note)}</p>` : ''}${(e.later || []).map(l => `<p class="then"><b>${MON[+l.at.slice(5, 7) - 1]} ${l.at.slice(0, 4)}</b>${esc(l.text)}</p>`).join('')}</div>` : ''}<em>${cap(since(e.date))}</em>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${tiny(p)}</button>`).join('')}</div>` : ''}${ties(e)}<div class="asks">${askable(e) ? `<button class="askb" data-ask>${question(e)}</button>` : ''}${words().length ? tieBtn(e) : ''}</div></div></div>` });
+const wordLeaf = e => ({ e, html: `<div class="slide thought">${e.photos[0] ? img(e.photos[0], headOf(e)) : ''}<div><small>${dot(e)}${esc(fullDate(e.date))}</small><strong>${esc(headOf(e))}</strong><div class="story" tabindex="0"><p>${esc(e.text)}</p></div>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${tiny(p)}</button>`).join('')}</div>` : ''}${ties(e)}<div class="asks">${dated().length ? tieBtn(e) : ''}</div></div></div>` });
+/* Choosing what belongs together: words for a memory, or memories for a line. */
+const connect = (e, then) => {
+  const d = $('ties'), forWord = e.kind === 'thought', had = new Set((forWord ? keptWith(e) : saidWith(e)).map(x => x.id)), on = new Set(had), day = x => Math.abs(daysAgo(x.date) - daysAgo(e.date));
+  const pool = (forWord ? dated() : words()).sort((a, b) => had.has(b.id) - had.has(a.id) || (day(b) < 4) - (day(a) < 4) || !!b.fav - !!a.fav || byNew(a, b));
+  d.innerHTML = `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><button class="go" data-done>Done</button></div><p class="big">${forWord ? 'Which memories does this belong with?' : 'Which words belong with this?'}</p><p class="soft">${esc(gist(e).split('\n')[0].slice(0, 90))}</p>
+    <div class="find"><svg><use href="#i-find"/></svg><input type="search" id="tFind" placeholder="${forWord ? 'Search memories' : 'Search words or names'}" aria-label="Search"></div><div class="tlist" id="tList"></div>`;
+  const list = () => { const q = $('tFind').value.trim().toLowerCase(), xs = pool.filter(x => !q || (gist(x) + ' ' + (forWord ? x.note + ' ' + (x.who || []).join(' ') : headOf(x))).toLowerCase().includes(q));
+    $('tList').innerHTML = xs.slice(0, 60).map(x => `<button data-t="${esc(x.id)}" aria-pressed="${on.has(x.id)}"><span><strong>${esc(gist(x))}</strong><small>${forWord ? dot(x) + esc(fullDate(x.date)) : esc(headOf(x))}</small></span><b>${ic('tick')}</b></button>`).join('') + (xs.length > 60 ? `<p class="note">${xs.length - 60} more. Search to find them.</p>` : xs.length ? '' : '<p class="note">No matches. Try another word.</p>'); };
+  list(); $('tFind').oninput = list;
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) return d.close();
+    if (b.dataset.t) { const i = b.dataset.t; on.has(i) ? on.delete(i) : on.add(i); return b.setAttribute('aria-pressed', on.has(i)); }
+    b.disabled = true; try {
+      if (!forWord) { const cur = entries.get(e.id), hidden = (cur.words || []).filter(i => !had.has(i)); await saveEntry({ ...cur, words: [...hidden, ...on].filter((x, i, a) => a.indexOf(x) === i).slice(0, 50) }); }
+      else for (const i of new Set([...had, ...on])) if (had.has(i) !== on.has(i)) { const m = entries.get(i); await saveEntry({ ...m, words: on.has(i) ? [...(m.words || []), e.id] : m.words.filter(x => x !== e.id) }); }
+    } catch { b.disabled = false; return oops(); } d.close(); then(); sync(); };
+  d.showModal(); d.scrollTop = 0; step('connecting');
+};
 const ask = (e, then) => {
   const d = $('ask'); d.className = e.kind; d.innerHTML = `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><button class="go" id="aKeep">Keep</button></div><p class="soft">${esc(title(e))}, ${since(e.date)}</p><label for="aText" class="big">${question(e)}</label><textarea id="aText" rows="5" maxlength="4000" placeholder="A line is enough"></textarea>`;
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) return d.close(); const t = $('aText').value.trim(); if (!t) return $('aText').focus(); b.disabled = true;
@@ -377,14 +403,15 @@ const reel = (items, start = 0, other) => {
   const d = $('show'); let at = -1;
   d.innerHTML = `<div class="reel" tabindex="0">${items.map(() => '<div class="slide"></div>').join('')}</div>
     <div class="ticks" aria-hidden="true">${items.length > 1 && items.length <= 60 ? items.map(() => '<i></i>').join('') : ''}</div>
-    <div class="over t"><button class="rnd" data-x aria-label="Close">${ic('x')}</button><span>${other ? `<button data-other>${other[0]}</button>` : ''}<button class="rnd" data-star aria-label="Highlight">${ic('star')}</button><button data-edit>Edit</button></span></div>
+    <div class="over t"><button class="rnd" data-x aria-label="Close">${ic('x')}</button><span>${other ? `<button data-other>${other[0]}</button>` : ''}<button class="rnd" data-card aria-label="Share as a picture">${ic('share')}</button><button class="rnd" data-fav aria-label="Favourite">${ic('heart')}</button><button class="rnd" data-star aria-label="Highlight">${ic('star')}</button><button data-edit>Edit</button></span></div>
     <div class="over b"${items.length < 2 ? ' hidden' : ''}><button class="rnd" data-by="-1" aria-label="Previous">${ic('left')}</button><button class="rnd" data-by="1" aria-label="Next">${ic('right')}</button></div>`;
   const r = d.querySelector('.reel'), q = s => d.querySelector(s), here = () => entries.get(items[at]?.e?.id);
   /* Only the page being read and its neighbours are filled in, however many there are. */
   const fill = k => { const s = r.children[k], t = document.createElement('template'); t.innerHTML = items[k].html; const n = t.content.firstElementChild, pic = n.querySelector(':scope > img[data-p]');
     if (noPics && pic && !items[k].pic) { pic.remove(); n.querySelector('.strip')?.remove(); n.lastElementChild.insertAdjacentHTML('beforeend', `<button class="askb" data-pic>Show the picture</button>`); }
     s.className = n.className; s.replaceChildren(...n.childNodes); s.dataset.on = 1; paint(s); };
-  const starred = () => { const e = here(); q('[data-edit]').hidden = !e; q('[data-star]').hidden = !e || e.kind === 'thought'; if (e) q('[data-star]').setAttribute('aria-pressed', e.star); };
+  const starred = () => { const e = here(); q('[data-edit]').hidden = !e; q('[data-star]').hidden = !e || e.kind === 'thought'; q('[data-card]').hidden = !(e?.kind === 'thought' && e.text); q('[data-fav]').hidden = e?.kind !== 'thought'; if (e) { q('[data-star]').setAttribute('aria-pressed', e.star); q('[data-fav]').setAttribute('aria-pressed', !!e.fav); } };
+  const redo = id => { const e = entries.get(id); items[at].html = (e.kind === 'thought' ? wordLeaf : leaf)(e).html; fill(at); r.children[at].classList.add('seen'); };
   const settle = () => { const i = Math.round(r.scrollLeft / r.clientWidth); q('[data-by="-1"]').disabled = i < 1; q('[data-by="1"]').disabled = i >= items.length - 1; if (i === at) return; at = i;
     d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; r.querySelectorAll('[data-on]').forEach(s => { const k = [...r.children].indexOf(s); if (Math.abs(k - i) > 1) { s.querySelectorAll('img').forEach(x => x.removeAttribute('src')); s.replaceChildren(); s.className = 'slide'; delete s.dataset.on; } }); const e = items[i].e; step(`page ${i + 1} of ${items.length}${e ? `, ${e.kind}, ${count(e.photos.length, 'picture')}${noPics ? ' held back' : ''}, ${(e.text + (e.note || '')).length} letters` : ''}`, { reading: e?.id || 'page', of: e?.kind || '' }); for (const k of [i, i + 1, i - 1]) if (r.children[k] && !r.children[k].dataset.on) fill(k); r.children[i].classList.add('seen'); starred(); sweep(); };
   const move = n => r.scrollTo({ left: (at + n) * r.clientWidth, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
@@ -397,7 +424,11 @@ const reel = (items, start = 0, other) => {
     else if ('edit' in b.dataset) { d.close(); openEntry(e.id); } else if ('pdf' in b.dataset) { d.close(); $('pdf').click(); }
     else if (b.dataset.shot) { const i = r.children[at].querySelector('img[data-p]'), u = await copyUrl(b.dataset.shot, 'm', () => true); if (i && u) i.src = u; sweep(); }
     else if ('pic' in b.dataset) { const k = at; items[k].pic = true; step('asked for the picture'); fill(k); r.children[k].classList.add('seen'); setTimeout(() => { if (d.open && at === k) { noPics = false; jot('kept-plain'); step('picture held for 4s'); } }, 4000); }
-    else if ('ask' in b.dataset) ask(e, () => { const n = leaf(entries.get(e.id)); items[at].html = n.html; fill(at); r.children[at].classList.add('seen'); toast('Added to this memory'); });
+    else if ('ask' in b.dataset) ask(e, () => { redo(e.id); toast('Added to this memory'); });
+    else if ('link' in b.dataset) connect(e, () => redo(e.id));
+    else if (b.dataset.tie) { const x = entries.get(b.dataset.tie); if (x) reel([(x.kind === 'thought' ? wordLeaf : leaf)(x)]); }
+    else if ('card' in b.dataset) shareCard(e);
+    else if ('fav' in b.dataset) { try { await saveEntry({ ...e, fav: !e.fav }); } catch { return oops(); } starred(); toast(e.fav ? 'No longer a favourite' : 'A favourite. It will come back more often.'); sync(); }
     else if (b.dataset.ritual) { d.close(); ritual(+b.dataset.ritual); }
     else if ('star' in b.dataset) { try { await saveEntry({ ...e, star: !e.star }); } catch { return oops(); } starred(); toast(e.star ? 'No longer a highlight' : 'Added to your highlights'); sync(); } };
   if (!d.open) d.showModal(); step('reader open'); r.scrollLeft = start * r.clientWidth; settle(); r.focus({ preventScroll: true }); step('page filled');
@@ -485,7 +516,7 @@ const openEntry = id => {
 /* ---------- quotes and thoughts ---------- */
 /* One to come back to at the top, a different one each time the page is opened. */
 let featured = '', lately = [];
-const feature = () => { const ws = words(), old = ws.filter(e => daysAgo(e.date) > 6), pool = old.length > 1 ? old : ws, keep = Math.min(40, Math.floor(pool.length / 2)); lately = lately.slice(0, keep); const xs = pool.filter(e => !lately.includes(e.id)); featured = ws.length > 1 && xs.length ? xs[Math.floor(Math.random() * xs.length)].id : ''; if (featured) { lately.unshift(featured); try { localStorage.setItem('kept-featured', JSON.stringify(lately.slice(0, 40))); } catch {} } };
+const feature = () => { const ws = words(), old = older(ws), e = ws.length > 1 ? drawOne(old.length > 1 ? old : ws, lately, featured) : null; featured = e?.id || ''; if (featured) { lately = [featured, ...lately.filter(i => i !== featured)].slice(0, 80); jot('kept-featured', lately); } };
 try { lately = JSON.parse(localStorage.getItem('kept-featured') || '[]').filter(okId); } catch {}
 /* Moving between Words and the years. A memory is a line with its full text kept inside; Words holds the text whole. */
 const toMemory = (e, kind) => { const text = [e.text, e.by && '— ' + e.by].filter(Boolean).join('\n'), line = lineOf(e.text), first = e.text.split('\n').find(x => x.trim()) || ''; return { ...e, kind, text: line, note: line === first.trim() ? text.slice(text.indexOf(first) + first.length).trim() : text, by: '', placed: true }; };
@@ -498,18 +529,21 @@ $('wSelect').onclick = () => { picking = picking ? null : new Set(); drawWords()
 $('wBar').onclick = async ev => { const b = ev.target.closest('button'); if (!b || !picking) return; if ('all' in b.dataset) { const ids = [...document.querySelectorAll('#wList [data-word]')].map(x => x.dataset.word), every = ids.every(i => picking.has(i)); ids.forEach(i => every ? picking.delete(i) : picking.add(i)); return drawPicking(); }
   const kind = b.dataset.move, was = [...picking].map(i => entries.get(i)).filter(e => e && !e.deleted); if (!was.length) return; $('wBar').querySelectorAll('button').forEach(x => x.disabled = true); const done = [];
   try { for (const e of was) { const old = { ...e }; await saveEntry(toMemory(e, kind)); done.push(old); } } catch { oops(); } $('wBar').querySelectorAll('button').forEach(x => x.disabled = false); stopPicking(); if (done.length) moved(done, kind); sync(); };
+let onlyFav = false;
 const drawWords = () => {
-  const q = $('wFind').value.trim().toLowerCase(), every = words(), es = every.filter(e => !q || (headOf(e) + ' ' + e.text).toLowerCase().includes(q)).sort(byNew);
-  $('wTop').hidden = $('wSelect').hidden = !every.length; const f = entries.get(featured); $('wPick').innerHTML = f && f.kind === 'thought' && !f.deleted && !q && !picking ? `<button class="pick" data-word="${esc(f.id)}">${ic('quote')}<strong>${esc(f.text || 'A photo')}</strong><span>${esc(headOf(f))}<small>${esc(cap(since(f.date)))}</small></span></button>` : '';
+  const q = $('wFind').value.trim().toLowerCase(), every = words(), favs = every.filter(e => e.fav).length, es = every.filter(e => (!onlyFav || e.fav) && (!q || (headOf(e) + ' ' + e.text).toLowerCase().includes(q))).sort(byNew);
+  $('wFavs').hidden = !favs && !onlyFav; $('wFavs').innerHTML = `<button data-of="" aria-pressed="${!onlyFav}">All</button><button data-of="1" aria-pressed="${onlyFav}">${ic('heart')}Favourites</button>`;
+  $('wTop').hidden = $('wSelect').hidden = !every.length; const f = entries.get(featured); $('wPick').innerHTML = f && f.kind === 'thought' && !f.deleted && !q && !picking && !onlyFav ? `<button class="pick" data-word="${esc(f.id)}">${ic('quote')}<strong>${esc(f.text || 'A photo')}</strong><span>${esc(headOf(f))}<small>${esc(cap(since(f.date)))}</small></span></button>` : '';
   const found = findNames(), sure = found.filter(g => g.sure), n = sure.reduce((t, g) => t + g.es.length, 0), labels = sure.some(g => g.mode === 'label'), heads = sure.some(g => g.mode === 'name'), said = sure.slice(0, 3).map(g => g.name);
-  $('wNames').innerHTML = n && !q && !picking ? `<button class="due" data-names><span><strong>${count(n, 'entry', 'entries')} ${n === 1 ? 'starts' : 'start'} with a ${labels && heads ? 'name or a label' : labels ? 'label' : 'heading'}</strong><small>${esc(sure.length > 3 ? said.join(', ') + ' and more' : and(said))}. Look them over and tidy them in one go.</small></span>${ic('right')}</button>` : '';
-  $('wEnd').innerHTML = q || picking ? '' : (found.length && !n ? '<button class="text" data-names>Look over the first lines</button>' : '') + (lastNames ? '<button class="text" data-unname>Undo the last tidy-up</button>' : '');
-  $('wList').innerHTML = es.length ? es.map(e => `<button class="word" data-word="${esc(e.id)}"><h2>${esc(headOf(e))}</h2>${e.text ? `<p>${esc(e.text)}</p>` : ''}${e.photos[0] ? img(e.photos[0]) : ''}<small>${esc(fullDate(e.date))}</small><b class="tk">${ic('tick')}</b></button>`).join('')
-    : every.length ? '<div class="none"><b>No matches</b>Try another word.</div>'
+  $('wNames').innerHTML = n && !q && !picking && !onlyFav ? `<button class="due" data-names><span><strong>${count(n, 'entry', 'entries')} ${n === 1 ? 'starts' : 'start'} with a ${labels && heads ? 'name or a label' : labels ? 'label' : 'heading'}</strong><small>${esc(sure.length > 3 ? said.join(', ') + ' and more' : and(said))}. Look them over and tidy them in one go.</small></span>${ic('right')}</button>` : '';
+  $('wEnd').innerHTML = q || picking || onlyFav ? '' : (found.length && !n ? '<button class="text" data-names>Look over the first lines</button>' : '') + (lastNames ? '<button class="text" data-unname>Undo the last tidy-up</button>' : '');
+  $('wList').innerHTML = es.length ? es.map(e => `<button class="word" data-word="${esc(e.id)}"><h2>${esc(headOf(e))}${e.fav ? ic('heart') : ''}</h2>${e.text ? `<p>${esc(e.text)}</p>` : ''}${e.photos[0] ? img(e.photos[0]) : ''}<small>${esc(fullDate(e.date))}</small><b class="tk">${ic('tick')}</b></button>`).join('')
+    : every.length ? onlyFav && !q ? '<div class="none"><b>No favourites yet</b>Open a quote or a thought and tap the heart.</div>' : '<div class="none"><b>No matches</b>Try another word.</div>'
     : '<p class="start">Words worth coming back to</p><p class="soft">Keep a quote or a thought of your own with the plus button. A quote is headed by whoever said it. Your own go under Thoughts.</p><button class="glass" data-journal>Bring in from Apple Journal</button>';
   paintNear($('wList')); drawPicking();
 };
 $('wFind').oninput = drawWords;
+$('wFavs').onclick = ev => { const b = ev.target.closest('button'); if (b) { onlyFav = !!b.dataset.of; drawWords(); } };
 document.addEventListener('click', ev => { const b = ev.target.closest('[data-word]'); if (!b) return; const id = b.dataset.word; if (picking) { picking.has(id) ? picking.delete(id) : picking.add(id); return drawPicking(); } if (tapping) return;
   /* An iPhone closed the app when a post was opened straight from a tap on its picture, so the tap is allowed to finish first.
      Only the nearest pages are handed to the reader, as the whole of Words can be hundreds. */
@@ -522,7 +556,7 @@ const openWord = e => {
   d.innerHTML = `<form autocomplete="off"><div class="bar" style="margin-bottom:-8px"><button type="button" data-x>Cancel</button><b>Edit</b><button>Save</button></div>
   <div class="seg" role="group" aria-label="Section"><button type="button" data-k="life" aria-pressed="false">Life</button><button type="button" data-k="work" aria-pressed="false">Work</button><button type="button" data-k="thought" aria-pressed="true">Words</button></div>
   <label for="wText" class="hide">Quote or thought</label><textarea id="wText" rows="8" maxlength="100000" placeholder="A quote, or a thought of your own">${esc(e.text)}</textarea>
-  <div class="cells"><label for="wBy">Who said it<input id="wBy" maxlength="200" autocapitalize="words" list="sayers" placeholder="Empty if it’s yours" value="${esc(e.by)}"></label><label for="wDate">Date<input type="date" id="wDate" required value="${e.date.length === 7 ? e.date + '-01' : e.date}"></label></div>
+  <div class="cells"><label for="wBy">Who said it<input id="wBy" maxlength="200" autocapitalize="words" list="sayers" placeholder="Empty if it’s yours" value="${esc(e.by)}"></label><label for="wDate">Date<input type="date" id="wDate" required value="${e.date.length === 7 ? e.date + '-01' : e.date}"></label><label for="wFav">Favourite<input type="checkbox" id="wFav"${e.fav ? ' checked' : ''}></label></div>
   <div class="thumbs" id="wPh"></div><label class="addp" for="wPics">${ic('photo')}Add photos</label><input type="file" id="wPics" accept="image/*" multiple class="hide">
   <button type="button" id="wDel" class="text bad">Delete</button></form>`;
   const pics = () => { $('wPh').innerHTML = thumbs(ph); paint($('wPh')); }; pics();
@@ -533,7 +567,7 @@ const openWord = e => {
   d.querySelector('form').onsubmit = async ev => {
     ev.preventDefault(); const text = $('wText').value.trim(), dt = $('wDate').value; if (!text && !ph.length) return toast('There’s nothing here to keep'); if (!isDate(dt)) return;
     const date = e.date.length === 7 && dt === e.date + '-01' ? e.date : dt; // a month without a day stays that way unless changed
-    const old = { ...entries.get(id) }, next = { ...old, text, by: sayer($('wBy').value), date, photos: ph };
+    const old = { ...entries.get(id) }, next = { ...old, text, by: sayer($('wBy').value), date, photos: ph, fav: $('wFav').checked };
     try { await saveEntry(k === 'thought' ? next : toMemory(next, k)); } catch { return oops(); } d.close(); draw(); sync(); if (k !== 'thought') moved([old], k);
   };
   d.onclose = () => step('edit page closed', { reading: '' }); d.showModal(); d.scrollTop = 0; step('edit page open');
@@ -927,6 +961,60 @@ const openJournal = () => {
 };
 document.addEventListener('click', ev => { if (ev.target.closest('[data-journal]')) { if ($('backup').open) $('backup').close(); openJournal(); } });
 
+/* ---------- a quote as a picture ---------- */
+const SHAPE = { card: [1080, 1350, 'Card'], wall: [1170, 2532, 'Wallpaper'] };
+/* Draws the words as large as they fit. Returns null when they can't fit at a readable size. */
+const drawCardPic = async (text, by, shape) => {
+  await Promise.all([500, 600].map(w => document.fonts.load(w + ' 40px Inter'))).catch(() => {});
+  const [W, H] = SHAPE[shape], c = document.createElement('canvas'), F = 'Inter, -apple-system, system-ui, sans-serif'; c.width = W; c.height = H; const x = c.getContext('2d'), m = 104, wide = W - m * 2;
+  const glow = (cx, cy, rad, col) => { const g = x.createRadialGradient(cx, cy, 0, cx, cy, rad); g.addColorStop(0, col); g.addColorStop(1, col.slice(0, 7) + '00'); x.fillStyle = g; x.fillRect(0, 0, W, H); };
+  const base = x.createLinearGradient(0, 0, 0, H); base.addColorStop(0, '#184560'); base.addColorStop(.75, '#0F2B40'); x.fillStyle = base; x.fillRect(0, 0, W, H); glow(0, 0, W * 1.05, '#FF967466'); glow(W, H * .12, W * .9, '#78C2F73d');
+  const parts = w => typeof Intl.Segmenter === 'function' ? [...new Intl.Segmenter().segment(w)].map(s => s.segment) : [...w];
+  const wrap = () => { const out = []; for (const para of text.split('\n')) { if (!para.trim()) { if (out.length && out.at(-1) !== '') out.push(''); continue; } let l = '';
+    for (let w of para.trim().split(/\s+/)) { if (l && x.measureText(l + ' ' + w).width > wide) { out.push(l); l = ''; } if (!l && x.measureText(w).width > wide) { let bit = ''; for (const g of parts(w)) { if (bit && x.measureText(bit + g).width > wide) { out.push(bit); bit = ''; } bit += g; } w = bit; } l = l ? l + ' ' + w : w; } out.push(l); } return out; };
+  const top = shape === 'wall' ? H * .3 : m + 90, room = (shape === 'wall' ? H * .84 : H - m) - top - (by ? 110 : 0); let size = 92, lines, tall;
+  for (; size >= 34; size -= 2) { x.font = `600 ${size}px ${F}`; lines = wrap(); tall = lines.reduce((t, l) => t + size * (l ? 1.3 : .6), 0); if (tall <= room) break; }
+  if (size < 34) { c.width = 0; return null; }
+  let y = top + (room - tall) / 2; x.fillStyle = '#FFD79A'; x.font = `600 150px ${F}`; x.fillText('\u201C', m - 8, y + 26); y += 40 - size * .1; x.fillStyle = '#F9F6F1'; x.font = `600 ${size}px ${F}`; x.textBaseline = 'top';
+  for (const l of lines) { if (l) x.fillText(l, m, y); y += size * (l ? 1.3 : .6); }
+  if (by) { x.fillStyle = '#FFD79A'; let s = 44; do x.font = `600 ${s}px ${F}`; while (x.measureText(by).width > wide && --s > 20); x.fillText(by, m, y + 36, wide); }
+  const b = await jpeg(c, .93); c.width = 0; return new Blob([b], { type: 'image/jpeg' });
+};
+const shareCard = e => {
+  const d = $('card-sheet'); let shape = 'card', url = '', file = null, round = 0, wait;
+  d.innerHTML = `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><button class="go" data-send disabled>Save or share</button></div><div class="seg" role="group" aria-label="Shape">${Object.entries(SHAPE).map(([k, v]) => `<button data-shape="${k}" aria-pressed="${k === shape}">${v[2]}</button>`).join('')}</div>
+    <div class="proof"><img alt="The picture" hidden><p class="soft" hidden>These words are too long for one picture. Shorten them below. Your entry stays as it is.</p></div>
+    <label for="cText" class="note">Words on the picture. Changing them here doesn’t change your entry.</label><textarea id="cText" rows="4" maxlength="5000">${esc(e.text)}</textarea>`;
+  const im = d.querySelector('img'), note = d.querySelector('.proof p'), send = d.querySelector('[data-send]');
+  const make = async () => { const n = ++round, text = $('cText').value.trim(); send.disabled = true; let b = null; try { b = text ? await drawCardPic(text, e.by, shape) : null; } catch { toast('The picture couldn’t be made'); } if (n !== round || !d.open) return;
+    if (url) URL.revokeObjectURL(url); url = ''; im.hidden = !b; note.hidden = !!b || !text; if (!b) { im.removeAttribute('src'); return; } file = new File([b], 'kept-words.jpg', { type: 'image/jpeg' }); url = URL.createObjectURL(b); im.src = url;  send.disabled = false; };
+  $('cText').oninput = () => { send.disabled = true; clearTimeout(wait); wait = setTimeout(make, 350); };
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) return d.close(); if (b.dataset.shape) { shape = b.dataset.shape; d.querySelectorAll('[data-shape]').forEach(k => k.setAttribute('aria-pressed', k === b)); return make(); }
+    if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (x) { if (x.name !== 'AbortError') toast('Sharing didn’t work. Try again.'); } } else { const a = document.createElement('a'); a.href = url; a.download = file.name; a.click(); } };
+  d.onclose = () => { round++; clearTimeout(wait); im.removeAttribute('src'); if (url) URL.revokeObjectURL(url); d.innerHTML = ''; };
+  d.showModal(); d.scrollTop = 0; step('making a card'); make();
+};
+
+/* ---------- a quiet look back ---------- */
+/* One thing at a time and nothing else. Only the picture on show is ever loaded. */
+const quiet = () => {
+  const d = $('quiet'), seen = []; let at = -1, turning = false;
+  const next = () => { const all = [...words(), ...live()], old = older(all), pool = old.length > 4 ? old : all, left = pool.filter(e => !seen.includes(e.id)), from = left.length ? left : pool, ws = from.filter(e => e.kind === 'thought'), ms = from.filter(e => e.kind !== 'thought'); return drawOne(ws.length && (!ms.length || Math.random() < .5) ? ws : ms, [], seen.at(-1)); };
+  const lay = async () => { const e = entries.get(seen[at]), box = d.querySelector('.hush'); if (!e) return; const n = at; step(`quiet, ${e.kind}, ${count(e.photos.length, 'picture')}`, { reading: e.id, of: 'quiet' });
+    box.querySelectorAll('img').forEach(i => i.removeAttribute('src')); const w = e.kind === 'thought' ? null : saidWith(e)[0];
+    box.innerHTML = `${e.photos[0] && !noPics ? '<img alt="" hidden>' : ''}${e.kind === 'thought' ? `<p class="say1${e.text.length > 280 ? ' long' : ''}">${esc(e.text)}</p><small>${esc(e.by || fullDate(e.date))}</small>` : `<p class="say1">${esc(title(e))}</p>${w ? `<q>${esc(gist(w))}</q>` : e.note ? `<p class="more">${esc(e.note)}</p>` : ''}<small>${esc(span(e))}</small>`}`; box.className = 'hush ' + e.kind; d.scrollTop = 0; sweep();
+    const i = box.querySelector('img'); if (i) { const u = await copyUrl(e.photos[0], 'm', () => d.open && at === n); if (u && at === n && i.isConnected) { i.src = u; i.hidden = false; } } };
+  const turnTo = async by => { if (turning) return; if (by < 0 && at < 1) return; turning = true; const box = d.querySelector('.hush'), still = matchMedia('(prefers-reduced-motion:reduce)').matches; if (at >= 0 && !still) { box.classList.add('away'); await new Promise(r => setTimeout(r, 380)); }
+    if (d.open) { at += by; if (at >= seen.length) { const e = next(); if (!e) { turning = false; return d.close(); } seen.push(e.id); } d.querySelector('.tip')?.classList.toggle('gone', at > 0); lay(); } turning = false; };
+  d.innerHTML = `<button class="rnd" data-x aria-label="Close">${ic('x')}</button><div class="hush"></div><p class="tip">Tap for the next one</p>`;
+  const behind = [...$('main').querySelectorAll('img[data-p]')]; behind.forEach(i => { near.unobserve(i); i.near = false; i.removeAttribute('src'); });
+  d.onclick = ev => { if (ev.target.closest('[data-x]')) return d.close(); turnTo(ev.clientX < innerWidth * .22 ? -1 : 1); };
+  d.onkeydown = e => { const n = { ArrowRight: 1, ' ': 1, ArrowLeft: -1 }[e.key]; if (n && !e.target.closest('[data-x]')) { e.preventDefault(); turnTo(n); } };
+  d.onclose = () => { d.querySelectorAll('img').forEach(i => i.removeAttribute('src')); d.innerHTML = ''; step('quiet closed', { reading: '' }); draw(); behind.forEach(i => { if (i.isConnected) near.observe(i); }); sweep(); };
+  d.showModal(); turnTo(1);
+};
+$('hushed').onclick = quiet;
+
 /* ---------- handing over files ---------- */
 const offer = (file, head, how) => {
   const d = $('ready'); d.innerHTML = `<h1>${esc(head)}</h1><p class="soft">${esc(how)}</p><div class="acts"><button class="go" id="shr">Save or share</button><button id="shx">Close</button></div>`;
@@ -993,7 +1081,7 @@ const TABS = ['look', 'timeline', 'words', 'sport'];
 const go = t => {
   step('tab ' + t, { tab: t });
   const turn = () => { tab = t; toastEl.hidden = true; picking = null; document.body.classList.remove('picking'); $('wBar').hidden = true; listKey = ''; if (t === 'words') feature(); if (t === 'look') { repick(); fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s === 'words' ? 'words-page' : s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
-  if (t !== tab && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches) document.startViewTransition(turn); else turn();
+  if (t !== tab && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches) { const v = document.startViewTransition(turn); v.ready?.catch(() => {}); v.finished?.catch(() => {}); } else turn();
 };
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go(b.dataset.tab));
 document.addEventListener('click', e => { const o = e.target.closest('[data-open]'), y = e.target.closest('[data-y]'); if (o) { const e = entries.get(o.dataset.open); if (tab === 'sport' || e?.kind === 'sport' && !e.star || (tab === 'timeline' && filter === 'work' && $('casOnly').checked)) openEntry(o.dataset.open); else openMemory(o); } if (y) { year += +y.dataset.y; fall = true; month = picked = null; draw(); } });
