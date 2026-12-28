@@ -53,6 +53,8 @@ const yearDocs = () => [...entries.values()].filter(e => e.kind === 'year' && !e
 const live = () => dated().filter(e => e.kind !== 'sport' || e.star);
 /* Quotes and thoughts live on their own page, outside the years. The heading is whoever said it, or Thoughts for one's own. */
 const words = () => kept().filter(e => e.kind === 'thought');
+const isOwn = s => /^(my )?thoughts?$/i.test(String(s || '').trim()); // that word is the heading for one's own, never an author
+const sayer = s => { s = str(s, 200).replace(/\s+/g, ' ').trim(); return isOwn(s) ? '' : s; };
 const headOf = e => e.by || 'Thoughts';
 const saveEntry = async e => { e.updated = Math.max(Date.now(), (e.updated || 0) + 1); e.dirty = true; await put('entries', e); entries.set(e.id, e); };
 
@@ -66,7 +68,7 @@ const clean = o => o && okId(o.id) && isDate(o.date) ? {
   note: str(o.note, 100000), star: !!o.star, cas: !!o.cas, type: str(o.type, 80), role: str(o.role, 200), org: str(o.org, 200), level: str(o.level, 40),
   photos: (Array.isArray(o.photos) ? o.photos : []).filter(okId), made: +o.made || 0, updated: +o.updated || 0, deleted: !!o.deleted,
   who: names(Array.isArray(o.who) ? o.who : []), later: (Array.isArray(o.later) ? o.later : []).filter(l => l && isDate(l.at) && str(l.text)).slice(0, 50).map(l => ({ at: l.at, text: str(l.text, 4000) })),
-  ...(o.kind === 'thought' ? { by: str(o.by, 200).replace(/\s+/g, ' ').trim() } : {}),
+  ...(o.kind === 'thought' ? { by: sayer(o.by) } : {}),
   ...(o.kind === 'year' ? { name: str(o.name, 120), letter: str(o.letter, 20000), five: (Array.isArray(o.five) ? o.five : []).filter(okId).slice(0, 5), done: !!o.done, read: !!o.read } : {}),
   ...(o.kind === 'sport' ? { sport: ACT[o.sport] ? o.sport : 'run', km: num(o.km, 1000), mins: num(o.mins, 6000), ...Object.fromEntries(['floors', 'gf', 'ga'].filter(k => num(o[k], 1e5)).map(k => [k, num(o[k], 1e5)])), ...(o.opp ? { opp: str(o.opp, 80) } : {}) } : {})
 } : null;
@@ -124,7 +126,7 @@ const drawAdd = () => {
   $('today').hidden = !when; $('day').max = iso(); $('day').value = when.length === 10 ? when : when ? when + '-01' : iso();
   press('#compose [data-kind]', 'kind', kind); $('compose').className = kind; $('words').hidden = sport; $('log').hidden = !sport;
   const own = kind === 'thought'; $('by').hidden = !own; $('who').hidden = own; $('line').maxLength = own ? 100000 : 2000; $('line').placeholder = own ? 'A quote, or a thought of your own' : 'What’s worth keeping?';
-  $('sayers').innerHTML = [...new Set(words().sort(byNew).map(e => e.by).filter(Boolean))].slice(0, 60).map(n => `<option value="${esc(n)}">`).join('');
+  $('sayers').innerHTML = [...new Set(words().sort(byNew).map(e => sayer(e.by)).filter(Boolean))].slice(0, 60).map(n => `<option value="${esc(n)}">`).join('');
   $('newPhotos').innerHTML = thumbs(fresh); paint($('newPhotos')); $('names').innerHTML = people().slice(0, 40).map(p => `<option value="${esc(p.name)}">`).join('');
 };
 $('who').oninput = $('by').oninput = () => draft();
@@ -411,9 +413,9 @@ const openEntry = id => {
 /* ---------- quotes and thoughts ---------- */
 const drawWords = () => {
   const q = $('wFind').value.trim().toLowerCase(), every = words(), es = every.filter(e => !q || (headOf(e) + ' ' + e.text).toLowerCase().includes(q)).sort(byNew);
-  $('wTop').hidden = !every.length; const found = findNames(), sure = found.filter(g => g.sure), n = sure.reduce((t, g) => t + g.es.length, 0);
-  $('wNames').innerHTML = n && !q ? `<button class="due" data-names><span><strong>${count(n, 'quote')} ${n === 1 ? 'starts' : 'start'} with an author’s name</strong><small>${esc(sure.length > 3 ? sure.slice(0, 3).map(g => g.name).join(', ') + ' and more' : and(sure.map(g => g.name)))}. Look them over and make the names the headings.</small></span>${ic('right')}</button>` : '';
-  $('wEnd').innerHTML = q ? '' : (found.length && !n ? '<button class="text" data-names>Look for authors on the first line</button>' : '') + (lastNames ? '<button class="text" data-unname>Undo the last change of headings</button>' : '');
+  $('wTop').hidden = !every.length; const found = findNames(), sure = found.filter(g => g.sure), n = sure.reduce((t, g) => t + g.es.length, 0), own = sure.some(g => isOwn(g.name));
+  $('wNames').innerHTML = n && !q ? `<button class="due" data-names><span><strong>${count(n, 'entry', 'entries')} ${n === 1 ? 'starts' : 'start'} with ${own ? sure.length > 1 ? 'a name or “Thoughts”' : '“Thoughts”' : 'an author’s name'}</strong><small>${esc(own && sure.length === 1 ? 'They’ll be kept as your own' : sure.length > 3 ? sure.slice(0, 3).map(g => g.name).join(', ') + ' and more' : and(sure.map(g => g.name)))}. Look them over and turn those lines into headings.</small></span>${ic('right')}</button>` : '';
+  $('wEnd').innerHTML = q ? '' : (found.length && !n ? '<button class="text" data-names>Look for names on the first line</button>' : '') + (lastNames ? '<button class="text" data-unname>Undo the last change of headings</button>' : '');
   $('wList').innerHTML = es.length ? es.map(e => `<button class="word" data-word="${esc(e.id)}"><h2>${esc(headOf(e))}</h2>${e.text ? `<p>${esc(e.text)}</p>` : ''}${e.photos[0] ? img(e.photos[0]) : ''}<small>${esc(fullDate(e.date))}</small></button>`).join('')
     : every.length ? '<div class="none"><b>No matches</b>Try another word.</div>'
     : '<p class="start">Words worth coming back to</p><p class="soft">Keep a quote or a thought of your own with the plus button. A quote is headed by whoever said it. Your own go under Thoughts.</p><button class="glass" data-journal>Bring in from Apple Journal</button>';
@@ -436,7 +438,7 @@ const openWord = e => {
   d.querySelector('form').onsubmit = async ev => {
     ev.preventDefault(); const text = $('wText').value.trim(), dt = $('wDate').value; if (!text && !ph.length) return toast('There’s nothing here to keep'); if (!isDate(dt)) return;
     const date = e.date.length === 7 && dt === e.date + '-01' ? e.date : dt; // a month without a day stays that way unless changed
-    try { await saveEntry({ ...entries.get(id), text, by: $('wBy').value.replace(/\s+/g, ' ').trim(), date, photos: ph }); } catch { return oops(); } d.close(); draw(); sync();
+    try { await saveEntry({ ...entries.get(id), text, by: sayer($('wBy').value), date, photos: ph }); } catch { return oops(); } d.close(); draw(); sync();
   };
   d.showModal(); d.scrollTop = 0;
 };
@@ -628,14 +630,14 @@ const NOTNAME = new Set('a an my our your his her their this that these those i 
 const LINK = /^(de|del|della|di|da|do|dos|du|des|la|le|van|von|der|den|ten|bin|ibn|al|el|st\.?|of|the|and|&)$/;
 /* 2: reads like a name. 1: short enough to be one, so only offered. 0: no. */
 const nameLike = (s, known) => {
-  if (known.has(s.toLowerCase())) return 2; const bare = s.replace(/\s*[(,].*$/, ''), w = bare.split(' ').filter(Boolean);
+  if (isOwn(s) || known.has(s.toLowerCase())) return 2; const bare = s.replace(/\s*[(,].*$/, ''), w = bare.split(' ').filter(Boolean);
   if (!w.length || s.length > 60 || w.length > 6 || /[!?;:…]|\d{2}/.test(s) || (/[.]$/.test(s) && !/\b(jr|sr|\p{L})\.$/iu.test(s))) return 0;
   if (w.length === 1) return ONE.has(bare.toLowerCase()) ? 2 : /^\p{Lu}/u.test(bare) && !NOTNAME.has(bare.toLowerCase()) ? 1 : 0;
   if (w.some(x => NOTNAME.has(x.toLowerCase().replace(/[^\p{L}]/gu, '')) && x.length > 1)) return 0;
   return w.every((x, i) => /^\p{Lu}/u.test(x) || (i && LINK.test(x))) ? 2 : 0;
 };
-const authorLine = s => { const i = s.indexOf('\n'); if (i < 0) return null; const name = s.slice(0, i).replace(/^[\s—–―~-]+|[\s:—–―~-]+$/g, '').replace(/\s+/g, ' '), rest = s.slice(i).trim(); return name && rest ? { name, rest } : null; };
-const authors = () => new Set(words().map(e => e.by && e.by.toLowerCase()).filter(Boolean));
+const authorLine = s => { const own = s.match(/^\s*[—–―~-]*\s*(?:my )?thoughts?[ \t]*(?:[:—–―-]+\s*|\n\s*)(\S[\s\S]*)$/i); if (own) return { name: 'Thoughts', rest: own[1].trim() }; const i = s.indexOf('\n'); if (i < 0) return null; const name = s.slice(0, i).replace(/^[\s—–―~-]+|[\s:—–―~-]+$/g, '').replace(/\s+/g, ' '), rest = s.slice(i).trim(); return name && rest ? { name, rest } : null; };
+const authors = () => new Set(words().map(e => sayer(e.by).toLowerCase()).filter(Boolean));
 let declined = new Set(), lastNames = null; // names already turned down, and the entries as they were before the last change
 /* Quotes already in Words, and ones the import filed as memories. Anything since given people, answers, CAS or a place in the five is left alone. */
 const findNames = () => {
@@ -643,9 +645,9 @@ const findNames = () => {
   for (const e of kept()) {
     let hit = null;
     if (e.kind === 'thought') { if (!e.by) hit = authorLine(e.text); }
-    else if (e.kind !== 'sport' && e.id.startsWith('aj-') && !e.cas && !e.who?.length && !e.later?.length && e.note && !five(Y(e)).has(e.id)) { const n = authorLine(e.note), t = e.text.replace(/\s+/g, ' ').replace(/^[\s—–―~-]+|[\s:—–―~-]+$/g, ''); if (t) hit = n && n.name.toLowerCase() === t.toLowerCase() ? n : { name: t, rest: e.note }; }
-    if (!hit) continue; let sure = nameLike(hit.name, known); if (!sure) continue; if (sure === 2 && e.kind !== 'thought' && e.photos.length && !known.has(hit.name.toLowerCase())) sure = 1;
-    const k = hit.name.toLowerCase(); if (!by.has(k)) by.set(k, { key: k, name: hit.name, es: [], sure: false }); const g = by.get(k); g.es.push({ e, rest: hit.rest, on: false }); if (sure === 2 && !declined.has(k)) g.sure = true;
+    else if (e.kind !== 'sport' && e.id.startsWith('aj-') && !e.cas && !e.who?.length && !e.later?.length && !five(Y(e)).has(e.id)) { const n = authorLine(e.note || e.text), t = e.text.replace(/\s+/g, ' ').replace(/^[\s—–―~-]+|[\s:—–―~-]+$/g, ''); if (n && isOwn(n.name) && /^(my )?thoughts?\b/i.test(t)) hit = n; else if (t && e.note) hit = n && n.name.toLowerCase() === t.toLowerCase() ? n : { name: t, rest: e.note }; }
+    if (!hit) continue; let sure = nameLike(hit.name, known); if (!sure) continue; if (sure === 2 && e.kind !== 'thought' && e.photos.length && !isOwn(hit.name) && !known.has(hit.name.toLowerCase())) sure = 1;
+    const k = isOwn(hit.name) ? 'thoughts' : hit.name.toLowerCase(); if (!by.has(k)) by.set(k, { key: k, name: isOwn(hit.name) ? 'Thoughts' : hit.name, es: [], sure: false }); const g = by.get(k); g.es.push({ e, rest: hit.rest, on: false }); if (sure === 2 && !declined.has(k)) g.sure = true;
   }
   const out = [...by.values()].sort((a, b) => b.es.length - a.es.length || a.name.localeCompare(b.name)); out.forEach(g => { g.es.sort((a, b) => byNew(a.e, b.e)); g.es.forEach(x => x.on = g.sure); }); return out;
 };
@@ -653,10 +655,10 @@ const openNames = () => {
   const d = $('journal'), gs = findNames(), sure = gs.filter(g => g.sure), maybe = gs.filter(g => !g.sure);
   const top = go => `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><b></b>${go}</div>`, snip = s => esc(s.length > 220 ? s.slice(0, 220) + '…' : s);
   const one = (x, i, j) => `<button data-e="${i}.${j}" aria-pressed="${x.on}"><span><small>${esc(fullDate(x.e.date))}${x.e.kind === 'thought' ? '' : `, moves from ${NAME[x.e.kind]} to Words`}</small><p>${snip(x.rest)}</p></span><b>${ic('tick')}</b></button>`;
-  const group = g => { const i = gs.indexOf(g); return `<div class="ng"><button data-g="${i}" aria-pressed="${g.es.some(x => x.on)}"><span><strong>${esc(g.name)}</strong><small>${count(g.es.length, 'entry', 'entries')}</small></span><b>${ic('tick')}</b></button>${g.es.length > 1 ? `<details><summary>See all ${g.es.length}</summary>${g.es.map((x, j) => one(x, i, j)).join('')}</details>` : `<div class="lone"><small>${esc(fullDate(g.es[0].e.date))}${g.es[0].e.kind === 'thought' ? '' : `, moves from ${NAME[g.es[0].e.kind]} to Words`}</small><p>${snip(g.es[0].rest)}</p></div>`}</div>`; };
+  const group = g => { const i = gs.indexOf(g); return `<div class="ng"><button data-g="${i}" aria-pressed="${g.es.some(x => x.on)}"><span><strong>${esc(g.name)}</strong><small>${isOwn(g.name) ? 'Your own, ' : ''}${count(g.es.length, 'entry', 'entries')}</small></span><b>${ic('tick')}</b></button>${g.es.length > 1 ? `<details><summary>See all ${g.es.length}</summary>${g.es.map((x, j) => one(x, i, j)).join('')}</details>` : `<div class="lone"><small>${esc(fullDate(g.es[0].e.date))}${g.es[0].e.kind === 'thought' ? '' : `, moves from ${NAME[g.es[0].e.kind]} to Words`}</small><p>${snip(g.es[0].rest)}</p></div>`}</div>`; };
   const tally = () => { const n = gs.flatMap(g => g.es).filter(x => x.on).length, b = d.querySelector('[data-do]'); b.textContent = n ? `Change ${n}` : 'Change'; b.disabled = !n; };
   const last = (n, had) => { d.innerHTML = `${top('<span style="width:46px"></span>')}<p class="big">${n}</p><p class="soft">${had}</p><div class="acts" style="margin-top:26px"><button class="go" data-x>Done</button><button data-back>Undo</button></div>`; d.scrollTop = 0; };
-  d.innerHTML = gs.length ? `${top('<button class="go" data-do></button>')}<p class="big">Authors on the first line</p><p class="soft">Each ticked name becomes the heading, and its line is taken out of the quote. Nothing changes until you tap Change, and you can undo it.</p>${sure.map(group).join('')}${maybe.length ? `<h2>${sure.length ? 'Not sure about these' : 'Could these be names?'}</h2><p class="note">Left as they are unless you tick them.</p>${maybe.map(group).join('')}` : ''}` : `${top('<span style="width:46px"></span>')}<p class="big">No names found</p><p class="soft">No other entry opens with a line that looks like an author’s name.</p>`;
+  d.innerHTML = gs.length ? `${top('<button class="go" data-do></button>')}<p class="big">Headings on the first line</p><p class="soft">Each ticked name becomes the heading, and is taken out of the text below it. Your own stay under Thoughts. Nothing changes until you tap Change, and you can undo it.</p>${sure.map(group).join('')}${maybe.length ? `<h2>${sure.length ? 'Not sure about these' : 'Could these be names?'}</h2><p class="note">Left as they are unless you tick them.</p>${maybe.map(group).join('')}` : ''}` : `${top('<span style="width:46px"></span>')}<p class="big">No names found</p><p class="soft">No other entry opens with a line that looks like an author’s name.</p>`;
   if (gs.length) tally(); d.oninput = d.oncancel = null; let busyNow = false; d.oncancel = ev => { if (busyNow) ev.preventDefault(); };
   d.onclick = async ev => {
     const b = ev.target.closest('button'); if (!b || busyNow) return;
@@ -668,10 +670,10 @@ const openNames = () => {
       try {
         // the originals are stored before anything is changed, so an interrupted run can still be undone
         await put('meta', lastNames = { at: Date.now(), old }, 'names-undo');
-        for (const x of batch) { await saveEntry({ ...x.e, kind: 'thought', by: x.name, text: x.rest, note: '' }); n++; }
+        for (const x of batch) { await saveEntry({ ...x.e, kind: 'thought', by: sayer(x.name), text: x.rest, note: '' }); n++; }
         declined = new Set([...declined, ...sure.filter(g => !g.es.some(x => x.on)).map(g => g.key)]); await put('meta', [...declined], 'names-no');
       } catch { oops(); }
-      busyNow = false; last(`${count(n, 'quote')} now ${n === 1 ? 'has its' : 'have their'} author`, 'If something looks wrong later, you can still undo this from the end of the Words page.'); draw(); }
+      busyNow = false; last(`${count(n, 'entry', 'entries')} now ${n === 1 ? 'has its' : 'have their'} heading`, 'If something looks wrong later, you can still undo this from the end of the Words page.'); draw(); }
     else if ('back' in b.dataset) { busyNow = true; b.disabled = true; await undoNames(); busyNow = false; d.close(); }
   };
   d.onclose = () => { d.innerHTML = ''; draw(); sync(); };
@@ -680,8 +682,8 @@ const openNames = () => {
 /* Puts back the text, heading and place each entry had. Anything edited or deleted since is left as it is. */
 const undoNames = async () => {
   let n = 0, kept2 = 0; if (!lastNames) return;
-  try { for (const o of lastNames.old) { const e = entries.get(o.id); if (!e || e.updated === o.updated) continue; const was = o.kind === 'thought' ? authorLine(o.text) : null, note = o.kind === 'thought' ? null : authorLine(o.note);
-      const mine = e.kind === 'thought' && !e.deleted && e.by && (was ? e.text === was.rest : e.text === o.note || e.text === note?.rest) && e.date === o.date && e.photos.join() === o.photos.join(); if (!mine) { kept2++; continue; }
+  try { for (const o of lastNames.old) { const e = entries.get(o.id); if (!e || e.updated === o.updated) continue; const was = o.kind === 'thought' ? authorLine(o.text) : null, note = o.kind === 'thought' ? null : authorLine(o.note || o.text);
+      const mine = e.kind === 'thought' && !e.deleted && (was ? e.text === was.rest : (o.note && e.text === o.note) || e.text === note?.rest) && e.date === o.date && e.photos.join() === o.photos.join(); if (!mine) { kept2++; continue; }
       await saveEntry({ ...e, kind: o.kind, by: o.by || '', text: o.text, note: o.note || '' }); n++; }
     lastNames = null; await put('meta', null, 'names-undo'); } catch { return oops(); }
   draw(); toast(`${count(n, 'entry', 'entries')} put back${kept2 ? `. ${kept2} you changed since ${kept2 === 1 ? 'was' : 'were'} left alone.` : ''}`);
@@ -744,9 +746,9 @@ const readJournal = async (zip, tell) => {
     if (!head && !body && !pics.length && !places.length) continue;
     const key = date + '|' + head + '|' + body + '|' + pics.map(p => p.split('/').pop()).join(), id0 = `aj-${date.replaceAll('-', '')}-${mark(key)}`; let id = id0; for (let k = 2; seen.has(id); k++) id = id0 + '-' + k; seen.add(id);
     let [said, by] = saidBy(body), quote = by ? [head, said].filter(Boolean).join('\n\n') : ''; const lead = by ? null : authorLine([head, body].filter(Boolean).join('\n\n')), like = lead && nameLike(lead.name, known);
-    if (like === 2) { by = lead.name; quote = lead.rest; }
+    if (like === 2) { by = sayer(lead.name); quote = lead.rest; }
     const line = head || lineOf(body) || places[0] || '';
-    out.push({ id, date, head, body, places, pics, line, quote, by, to: by && known.has(by.toLowerCase()) ? 'thought' : !pics.length && body && (by || /^["“‘«]/.test(body) || (!head && body.length <= 280)) ? 'thought' : WORK.test(line) ? 'work' : 'life' });
+    out.push({ id, date, head, body, places, pics, line, quote, by, to: (lead && isOwn(lead.name)) || by && known.has(by.toLowerCase()) ? 'thought' : !pics.length && body && (by || /^["“‘«]/.test(body) || (!head && body.length <= 280)) ? 'thought' : WORK.test(line) ? 'work' : 'life' });
   }
   tell(pages.length, pages.length); return { es: out.sort((a, b) => b.date.localeCompare(a.date)), left };
 };
@@ -781,7 +783,7 @@ const openJournal = () => {
       if (stop) break; tell(i, es.length); const photos = [], was = entries.get(e.id);
       try {
         for (const p of e.pics) { let b; try { b = await readPhoto(await picture(zip, p)); } catch { bad++; days.add(fullDate(e.date)); continue; } photos.push(await storePhoto(b)); }
-        const there = e.places.length ? 'At ' + e.places.join(', ') : '', o = e.to === 'thought' ? { text: e.by && e.quote ? e.quote : [e.head, e.body, !e.head && !e.body ? there : ''].filter(Boolean).join('\n\n'), by: e.by } : { text: e.line.trim(), note: [e.body !== e.line.trim() ? e.body : '', e.head && e.head !== e.line.trim() ? e.head : '', there !== 'At ' + e.line ? there : ''].filter(Boolean).join('\n\n') };
+        const there = e.places.length ? 'At ' + e.places.join(', ') : '', o = e.to === 'thought' ? { text: e.quote && (e.by || isOwn(authorLine([e.head, e.body].filter(Boolean).join('\n\n'))?.name)) ? e.quote : [e.head, e.body, !e.head && !e.body ? there : ''].filter(Boolean).join('\n\n'), by: e.by } : { text: e.line.trim(), note: [e.body !== e.line.trim() ? e.body : '', e.head && e.head !== e.line.trim() ? e.head : '', there !== 'At ' + e.line ? there : ''].filter(Boolean).join('\n\n') };
         const n = clean({ ...o, id: e.id, kind: e.to, date: e.date, photos, made: Date.now() - i, updated: was?.updated }); if (was?.sha) n.sha = was.sha; await saveEntry(n); done.push([n.id, was]);
       } catch { full = true; for (const p of photos) await run('photos', 'readwrite', o => o.delete(p)).catch(() => {}); break; }
     }
