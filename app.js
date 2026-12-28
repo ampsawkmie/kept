@@ -77,18 +77,47 @@ const clean = o => o && okId(o.id) && isDate(o.date) ? {
 const urls = new Map();
 const photoUrl = async id => {
   if (urls.has(id)) return urls.get(id);
-  const p = await get('photos', id); if (!p) return '';
+  const p = await get('photos', id); if (!p) return ''; if (urls.has(id)) return urls.get(id);
   const u = URL.createObjectURL(new Blob([p.data], { type: 'image/jpeg' })); urls.set(id, u); return u;
 };
 const img = (id, alt = '') => `<img data-p="${esc(id)}" alt="${esc(alt)}">`;
-const paint = root => root.querySelectorAll('img[data-p]').forEach(async i => { const u = await photoUrl(i.dataset.p); if (u) i.src = u; else i.remove(); });
+/* A phone gives up, and shows a blank page, when too many full pictures are open at once. Only the reader opens the full
+   picture. Everywhere else uses a copy: 't' a thumbnail, 'm' one as wide as the page. Copies are made one at a time and kept
+   in a cache of their own, which can be emptied at any time. The stored photo is never touched. */
+const tiny = (id, alt = '') => `<img data-s="${esc(id)}" alt="${esc(alt)}">`;
+const copies = caches.open('kept-copies').catch(() => null), copyKey = (id, size) => `copies/${size}/${encodeURIComponent(id)}`;
+const makeCopy = async (id, size) => {
+  const p = await get('photos', id); if (!p) return null;
+  const u = URL.createObjectURL(new Blob([p.data], { type: 'image/jpeg' })), im = new Image(), c = document.createElement('canvas');
+  try { im.src = u; await im.decode(); const W = im.naturalWidth, H = im.naturalHeight, k = Math.min(1, size === 't' ? 280 / Math.min(W, H) : 1000 / W);
+    c.width = size === 't' ? Math.min(280, W) : Math.round(W * k); c.height = size === 't' ? Math.min(280, H) : Math.round(H * k);
+    c.getContext('2d').drawImage(im, (c.width - W * k) / 2, (c.height - H * k) / 2, W * k, H * k);
+    return new Blob([await jpeg(c, .8)], { type: 'image/jpeg' });
+  } finally { im.removeAttribute('src'); c.width = 0; URL.revokeObjectURL(u); }
+};
+const jobs = []; let copying = false;
+const nextJob = async () => { if (copying) return; copying = true; try { while (jobs.length) { const k = jobs.findIndex(j => j.size === 'm'), j = jobs.splice(Math.max(0, k), 1)[0]; try { j.ok(j.wanted() ? await makeCopy(j.id, j.size) : undefined); } catch (e) { j.no(e); } } } finally { copying = false; } };
+/* The address of a copy, '' when the photo isn't here, or undefined when nobody is waiting for it any more. */
+const copyUrl = async (id, size, wanted) => {
+  const key = size + ' ' + id; if (urls.has(key)) return urls.get(key);
+  const c = await copies; let b = c && await c.match(copyKey(id, size)).then(x => x && x.blob()).catch(() => null);
+  if (!b) { try { b = await new Promise((ok, no) => { jobs.push({ id, size, wanted, ok, no }); nextJob(); }); } catch { return photoUrl(id); }
+    if (b === undefined) return; if (!b) return ''; c?.put(copyKey(id, size), new Response(b, { headers: { 'content-type': 'image/jpeg' } })).catch(() => {}); }
+  if (!urls.has(key)) urls.set(key, URL.createObjectURL(b)); return urls.get(key);
+};
+const forget = id => copies.then(c => c && Promise.all(['t', 'm'].map(z => c.delete(copyKey(id, z))))).catch(() => {});
+const paintTiny = async i => { const u = await copyUrl(i.dataset.s, 't', () => i.isConnected); if (u) i.src = u; else if (u === '') i.remove(); };
+/* Lets go of every full picture that nothing on the page shows any more. */
+const sweep = () => setTimeout(() => { const used = new Set([...document.images].map(i => i.src)); urls.forEach((u, id) => { if (!used.has(u)) { urls.delete(id); URL.revokeObjectURL(u); } }); });
+const paint = root => { root.querySelectorAll('img[data-s]').forEach(paintTiny); paintFull(root); };
+const paintFull = root => root.querySelectorAll('img[data-p]').forEach(async i => { const u = await photoUrl(i.dataset.p); if (u) i.src = u; else i.remove(); });
 /* On a long page only the pictures near the screen are held in memory. */
 const near = new IntersectionObserver(xs => xs.forEach(async ({ target: i, isIntersecting: on }) => {
-  if (!i.isConnected) return near.unobserve(i); i.near = on; const id = i.dataset.p;
-  if (on) { const u = await photoUrl(id); if (!u) i.remove(); else if (i.near) i.src = u; }
-  else if (i.src) { i.removeAttribute('src'); const u = urls.get(id); if (u && !document.querySelector('dialog[open]') && ![...document.images].some(o => o.src === u)) { urls.delete(id); URL.revokeObjectURL(u); } }
-}), { root: $('main'), rootMargin: '1200px 0px' });
-const paintNear = root => root.querySelectorAll('img[data-p]').forEach(i => near.observe(i));
+  if (!i.isConnected) return near.unobserve(i); i.near = on;
+  if (on) { const u = await copyUrl(i.dataset.p, 'm', () => i.isConnected && i.near); if (u === '') i.remove(); else if (u && i.near) i.src = u; }
+  else if (i.src) { i.removeAttribute('src'); sweep(); }
+}), { root: $('main'), rootMargin: '900px 0px' });
+const paintNear = root => { root.querySelectorAll('img[data-s]').forEach(paintTiny); root.querySelectorAll('img[data-p]').forEach(i => near.observe(i)); };
 /* toBlob may wait seconds for the browser to be idle; this encodes at once, with a breath between pictures. */
 const jpeg = async (c, q) => { await new Promise(r => setTimeout(r)); const u = c.toDataURL('image/jpeg', q); if (!u.startsWith('data:image/jpeg')) throw new Error('encode'); return unb64(u.slice(u.indexOf(',') + 1)); };
 const readPhoto = async f => {
@@ -108,7 +137,7 @@ const addPhotos = async files => {
   if (bad) toast(bad === 1 ? 'One photo couldn’t be read' : `${bad} photos couldn’t be read`);
   return ids;
 };
-const thumbs = ids => ids.map((p, i) => `<div>${img(p)}<button type="button" data-rm="${i}" aria-label="Remove photo"></button></div>`).join('');
+const thumbs = ids => ids.map((p, i) => `<div>${tiny(p)}<button type="button" data-rm="${i}" aria-label="Remove photo"></button></div>`).join('');
 
 /* ---------- toast ---------- */
 let tt; const toastEl = $('toast');
@@ -143,7 +172,7 @@ const compose = k => { if (k) { kind = k; chosen = true; } else if (kind === 'sp
 $('plus').onclick = () => compose({ sport: 'sport', words: 'thought' }[tab] || '');
 $('cShut').onclick = () => $('compose').close();
 const row = (e, month) => { const sub = [e.type, e.role, e.org].filter(Boolean).join(', ');
-  return `<button class="row" data-open="${esc(e.id)}"><time><b>${D(e) || '–'}</b><span>${month || !D(e) ? MON[M(e)].slice(0, 3) : weekday(e.date)}</span></time><span><strong>${esc(title(e))}</strong><small>${dot(e)}<span>${e.kind === 'thought' ? esc(headOf(e)) : e.kind === 'sport' ? esc((e.text ? ACT[e.sport] + ', ' : '') + sesSub(e)) : NAME[e.kind]}${e.cas ? (sub ? ', ' + esc(sub) : ', CAS') + (e.photos.length ? '' : ' <span class="bad">Proof missing</span>') : ''}${e.star ? '\u00a0★' : ''}</span></small></span>${e.photos[0] ? img(e.photos[0]) : '<span></span>'}</button>`; };
+  return `<button class="row" data-open="${esc(e.id)}"><time><b>${D(e) || '–'}</b><span>${month || !D(e) ? MON[M(e)].slice(0, 3) : weekday(e.date)}</span></time><span><strong>${esc(title(e))}</strong><small>${dot(e)}<span>${e.kind === 'thought' ? esc(headOf(e)) : e.kind === 'sport' ? esc((e.text ? ACT[e.sport] + ', ' : '') + sesSub(e)) : NAME[e.kind]}${e.cas ? (sub ? ', ' + esc(sub) : ', CAS') + (e.photos.length ? '' : ' <span class="bad">Proof missing</span>') : ''}${e.star ? '\u00a0★' : ''}</span></small></span>${e.photos[0] ? tiny(e.photos[0]) : '<span></span>'}</button>`; };
 const shot = e => `<button class="shot" data-open="${esc(e.id)}">${img(e.photos[0])}<span><small>${dot(e)}${D(e) ? weekday(e.date) + ' ' + shortDate(e.date) : MON[M(e)]}${e.star ? '\u00a0★' : ''}</small><strong>${esc(title(e))}</strong></span></button>`;
 $('line').oninput = () => { if (!chosen) { kind = WORK.test($('line').value) ? 'work' : 'life'; press('#compose [data-kind]', 'kind', kind); $('compose').className = kind; } draft(); };
 document.querySelectorAll('#compose [data-kind]').forEach(b => b.onclick = () => { kind = b.dataset.kind; chosen = true; drawAdd(); if (kind === 'sport') drawLog(); else $('line').focus(); draft(); });
@@ -227,7 +256,7 @@ const drawLook = () => {
   const mail = yearDoc(now.getFullYear() - 1), word = wordToday(today = memory());
   $('memo').innerHTML = mail?.letter && !mail.read && opened(mail && now.getFullYear() - 1) ? `<button class="memo glass" data-letter="${now.getFullYear() - 1}"><i class="seal">${ic('mail')}</i><span><small>From you, a year ago</small><strong>Your letter is ready to open</strong></span>${ic('right')}</button>`
     : word ? `<button class="memo glass thought" data-word="${esc(word.id)}"><i>${ic('quote')}</i><span><small>${esc(headOf(word))}</small><strong>${esc(title(word))}</strong></span>${ic('right')}</button>`
-    : today ? `<button class="memo glass ${today.kind}" data-open="${esc(today.id)}">${today.photos[0] ? img(today.photos[0]) : '<i></i>'}<span><small>Remember this? ${cap(since(today.date))}</small><strong>${esc(title(today))}</strong></span>${ic('right')}</button>` : ''; paint($('memo'));
+    : today ? `<button class="memo glass ${today.kind}" data-open="${esc(today.id)}">${today.photos[0] ? tiny(today.photos[0]) : '<i></i>'}<span><small>Remember this? ${cap(since(today.date))}</small><strong>${esc(title(today))}</strong></span>${ic('right')}</button>` : ''; paint($('memo'));
   if (!es.some(e => e.id === picked)) picked = null;
   // Tiles are as large as the fullest month allows. A very full year goes two abreast.
   const room = Math.min(360, Math.max(210, innerHeight * .34)), two = Math.max(...by.map(b => stackOf(b, f))) > 17, rows = Math.max(1, ...by.map(b => stackOf(b, f, two))), gap = two ? 2 : 3;
@@ -236,14 +265,14 @@ const drawLook = () => {
   p.style.setProperty('--h', h + 'px'); p.style.setProperty('--r', r + 'px'); p.style.setProperty('--g', gap + 'px'); p.style.setProperty('--tall', Math.max(110, rows * (h + gap)) + 'px');
   p.innerHTML = by.map((b, m) => {
     const later = year === now.getFullYear() && m > now.getMonth(), here = year === now.getFullYear() && m === now.getMonth();
-    return `<div class="mo${here ? ' now' : ''}${month === m ? ' on' : ''}"><div class="pl">${b.length ? b.map((e, i) => `<button class="st ${e.kind} u${size(e, f)}${e.id === landed ? ' land' : ''}" data-pick="${esc(e.id)}" aria-pressed="${month == null && e.id === picked}" aria-label="${esc(title(e))}, ${esc(fullDate(e.date))}" style="--u:${size(e, f)};--t:${TONE[e.kind][(i * 2 + m) % 3]};animation-delay:${Math.min(900, m * 28 + i * (two ? 16 : 45))}ms">${e.photos[0] && h * size(e, f) > 15 ? img(e.photos[0]) : ''}</button>`).join('') : later ? '' : `<button class="more" data-month="${m}" aria-label="Add something from ${MON[m]}">${ic('add')}</button>`}</div><button class="ml" data-m="${m}" ${b.length ? '' : 'disabled '}aria-label="${MON[m]}, ${b.length} kept" aria-pressed="${month === m}">${MON[m][0]}</button></div>`;
+    return `<div class="mo${here ? ' now' : ''}${month === m ? ' on' : ''}"><div class="pl">${b.length ? b.map((e, i) => `<button class="st ${e.kind} u${size(e, f)}${e.id === landed ? ' land' : ''}" data-pick="${esc(e.id)}" aria-pressed="${month == null && e.id === picked}" aria-label="${esc(title(e))}, ${esc(fullDate(e.date))}" style="--u:${size(e, f)};--t:${TONE[e.kind][(i * 2 + m) % 3]};animation-delay:${Math.min(900, m * 28 + i * (two ? 16 : 45))}ms">${e.photos[0] && h * size(e, f) > 15 ? tiny(e.photos[0]) : ''}</button>`).join('') : later ? '' : `<button class="more" data-month="${m}" aria-label="Add something from ${MON[m]}">${ic('add')}</button>`}</div><button class="ml" data-m="${m}" ${b.length ? '' : 'disabled '}aria-label="${MON[m]}, ${b.length} kept" aria-pressed="${month === m}">${MON[m][0]}</button></div>`;
   }).join('');
   if (only === 'sport' && !sp) only = '';
   landed = null; paint(p); drawCard();
   $('lookActs').hidden = !live().length; $('replay').hidden = $('pdf').hidden = !n; $('replay').querySelector('span').textContent = 'Replay ' + year;
   const best = r => (r.es.find(e => five(Y(e)).has(e.id)) || r.es.find(e => e.star) || r.es.at(-1));
-  const rs = periods(); $('recaps').innerHTML = rs.length ? `<h2>Look back on</h2><div class="shelf covers">${rs.map((r, i) => `<button data-recap="${i}">${r.pic ? img(r.pic) : heap(r.es, 18)}<span><strong>${r.name}</strong><small>${esc(title(best(r)))}</small></span></button>`).join('')}</div>` : ''; paint($('recaps'));
-  const st = f.size ? fiveOf(year) : es.filter(e => e.star); $('stars').innerHTML = st.length ? `<h2>${f.size ? `The ${f.size === 5 ? 'five' : 'moments'} that made ${year}` : 'Highlights'}</h2><div class="shelf">` + st.map(e => `<button class="${e.kind}" data-open="${esc(e.id)}">${e.photos[0] ? img(e.photos[0]) : dot(e)}<span><strong>${esc(title(e))}</strong><small>${shortDate(e.date)}</small></span></button>`).join('') + '</div>' : ''; paint($('stars'));
+  const rs = periods(); $('recaps').innerHTML = rs.length ? `<h2>Look back on</h2><div class="shelf covers">${rs.map((r, i) => `<button data-recap="${i}">${r.pic ? img(r.pic) : heap(r.es, 18)}<span><strong>${r.name}</strong><small>${esc(title(best(r)))}</small></span></button>`).join('')}</div>` : ''; paintNear($('recaps'));
+  const st = f.size ? fiveOf(year) : es.filter(e => e.star); $('stars').innerHTML = st.length ? `<h2>${f.size ? `The ${f.size === 5 ? 'five' : 'moments'} that made ${year}` : 'Highlights'}</h2><div class="shelf">` + st.map(e => `<button class="${e.kind}" data-open="${esc(e.id)}">${e.photos[0] ? img(e.photos[0]) : dot(e)}<span><strong>${esc(title(e))}</strong><small>${shortDate(e.date)}</small></span></button>`).join('') + '</div>' : ''; paintNear($('stars'));
   const pp = people().slice(0, 10); $('people').innerHTML = pp.length ? `<h2>People</h2><div class="folk">${pp.map((p, i) => `<button data-who="${i}"><span>${esc(p.name)}</span><i aria-hidden="true">${p.es.slice(0, 9).map(e => `<u class="${e.kind}"></u>`).join('')}</i></button>`).join('')}</div>` : '';
   drawClosing(es, doc); drawYears();
 };
@@ -270,7 +299,7 @@ const drawCard = () => {
     $('card').innerHTML = `<h2>${MON[month]}</h2><div class="group">${b.map(e => row(e)).join('')}</div>`;
   } else {
     const e = entries.get(picked);
-    $('card').innerHTML = e ? `<button class="card" data-open="${esc(e.id)}"><div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong></div>${e.photos[0] ? img(e.photos[0]) : ic('right')}</button>` : '';
+    $('card').innerHTML = e ? `<button class="card" data-open="${esc(e.id)}"><div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong></div>${e.photos[0] ? tiny(e.photos[0]) : ic('right')}</button>` : '';
   }
   paint($('card'));
 };
@@ -314,8 +343,8 @@ const page = (cls, body) => ({ html: `<div class="slide say ${cls}">${body}</div
 /* Months later an entry can be asked what became of it. Not in the first two months, nor again within half a year. */
 const askable = e => daysAgo(e.date) >= 60 && !(e.later?.length && daysAgo(e.later.at(-1).at) < 180);
 const question = e => e.kind === 'work' ? 'What did this lead to?' : 'What do you remember most now?';
-const leaf = e => ({ e, html: `<div class="slide ${e.kind}">${e.photos[0] ? img(e.photos[0], title(e)) : ''}<div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong>${e.kind === 'sport' && sesSub(e) ? `<p>${esc(sesSub(e))}</p>` : ''}${[e.role, e.org].some(Boolean) ? `<p>${esc([e.role, e.org].filter(Boolean).join(', '))}</p>` : ''}${e.who?.length ? `<p>With ${esc(and(e.who))}</p>` : ''}${e.note || e.later?.length ? `<div class="story" tabindex="0">${e.note ? `<p>${esc(e.note)}</p>` : ''}${(e.later || []).map(l => `<p class="then"><b>${MON[+l.at.slice(5, 7) - 1]} ${l.at.slice(0, 4)}</b>${esc(l.text)}</p>`).join('')}</div>` : ''}<em>${cap(since(e.date))}</em>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${img(p)}</button>`).join('')}</div>` : ''}${askable(e) ? `<button class="askb" data-ask>${question(e)}</button>` : ''}</div></div>` });
-const wordLeaf = e => ({ e, html: `<div class="slide thought">${e.photos[0] ? img(e.photos[0], headOf(e)) : ''}<div><small>${dot(e)}${esc(fullDate(e.date))}</small><strong>${esc(headOf(e))}</strong><div class="story" tabindex="0"><p>${esc(e.text)}</p></div>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${img(p)}</button>`).join('')}</div>` : ''}</div></div>` });
+const leaf = e => ({ e, html: `<div class="slide ${e.kind}">${e.photos[0] ? img(e.photos[0], title(e)) : ''}<div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong>${e.kind === 'sport' && sesSub(e) ? `<p>${esc(sesSub(e))}</p>` : ''}${[e.role, e.org].some(Boolean) ? `<p>${esc([e.role, e.org].filter(Boolean).join(', '))}</p>` : ''}${e.who?.length ? `<p>With ${esc(and(e.who))}</p>` : ''}${e.note || e.later?.length ? `<div class="story" tabindex="0">${e.note ? `<p>${esc(e.note)}</p>` : ''}${(e.later || []).map(l => `<p class="then"><b>${MON[+l.at.slice(5, 7) - 1]} ${l.at.slice(0, 4)}</b>${esc(l.text)}</p>`).join('')}</div>` : ''}<em>${cap(since(e.date))}</em>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${tiny(p)}</button>`).join('')}</div>` : ''}${askable(e) ? `<button class="askb" data-ask>${question(e)}</button>` : ''}</div></div>` });
+const wordLeaf = e => ({ e, html: `<div class="slide thought">${e.photos[0] ? img(e.photos[0], headOf(e)) : ''}<div><small>${dot(e)}${esc(fullDate(e.date))}</small><strong>${esc(headOf(e))}</strong><div class="story" tabindex="0"><p>${esc(e.text)}</p></div>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${tiny(p)}</button>`).join('')}</div>` : ''}</div></div>` });
 const ask = (e, then) => {
   const d = $('ask'); d.className = e.kind; d.innerHTML = `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><button class="go" id="aKeep">Keep</button></div><p class="soft">${esc(title(e))}, ${since(e.date)}</p><label for="aText" class="big">${question(e)}</label><textarea id="aText" rows="5" maxlength="4000" placeholder="A line is enough"></textarea>`;
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) return d.close(); const t = $('aText').value.trim(); if (!t) return $('aText').focus(); b.disabled = true;
@@ -324,22 +353,26 @@ const ask = (e, then) => {
 };
 const reel = (items, start = 0, other) => {
   const d = $('show'); let at = -1;
-  d.innerHTML = `<div class="reel" tabindex="0">${items.map(x => x.html).join('')}</div>
+  d.innerHTML = `<div class="reel" tabindex="0">${items.map(() => '<div class="slide"></div>').join('')}</div>
     <div class="ticks" aria-hidden="true">${items.length > 1 && items.length <= 60 ? items.map(() => '<i></i>').join('') : ''}</div>
     <div class="over t"><button class="rnd" data-x aria-label="Close">${ic('x')}</button><span>${other ? `<button data-other>${other[0]}</button>` : ''}<button class="rnd" data-star aria-label="Highlight">${ic('star')}</button><button data-edit>Edit</button></span></div>
     <div class="over b"${items.length < 2 ? ' hidden' : ''}><button class="rnd" data-by="-1" aria-label="Previous">${ic('left')}</button><button class="rnd" data-by="1" aria-label="Next">${ic('right')}</button></div>`;
   const r = d.querySelector('.reel'), q = s => d.querySelector(s), here = () => entries.get(items[at]?.e?.id);
+  /* Only the page being read and its neighbours are filled in, however many there are. */
+  const fill = k => { const s = r.children[k], t = document.createElement('template'); t.innerHTML = items[k].html; const n = t.content.firstElementChild; s.className = n.className; s.replaceChildren(...n.childNodes); s.dataset.on = 1; paint(s); };
   const starred = () => { const e = here(); q('[data-edit]').hidden = !e; q('[data-star]').hidden = !e || e.kind === 'thought'; if (e) q('[data-star]').setAttribute('aria-pressed', e.star); };
   const settle = () => { const i = Math.round(r.scrollLeft / r.clientWidth); q('[data-by="-1"]').disabled = i < 1; q('[data-by="1"]').disabled = i >= items.length - 1; if (i === at) return; at = i;
-    d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; for (let k = i - 1; k <= i + 2; k++) if (r.children[k] && !r.children[k].dataset.on) { r.children[k].dataset.on = 1; paint(r.children[k]); } r.children[i].classList.add('seen'); starred(); };
+    d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; r.querySelectorAll('[data-on]').forEach(s => { const k = [...r.children].indexOf(s); if (Math.abs(k - i) > 1) { s.querySelectorAll('img').forEach(x => x.removeAttribute('src')); s.replaceChildren(); s.className = 'slide'; delete s.dataset.on; } }); for (const k of [i, i + 1, i - 1]) if (r.children[k] && !r.children[k].dataset.on) fill(k); r.children[i].classList.add('seen'); starred(); sweep(); };
   const move = n => r.scrollTo({ left: (at + n) * r.clientWidth, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
   r.onscroll = settle; d.onkeydown = e => { const n = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (n) { e.preventDefault(); move(n); } };
-  d.onclose = () => { d.innerHTML = ''; draw(); };
+  /* The reader covers the whole screen, so the pictures behind it can wait until it closes. */
+  const behind = [...$('main').querySelectorAll('img[data-p]')]; behind.forEach(i => { near.unobserve(i); i.near = false; i.removeAttribute('src'); });
+  d.onclose = () => { d.querySelectorAll('img').forEach(x => x.removeAttribute('src')); d.innerHTML = ''; draw(); behind.forEach(i => { if (i.isConnected) near.observe(i); }); sweep(); };
   d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; const e = here();
     if ('x' in b.dataset) d.close(); else if ('other' in b.dataset) other[1](); else if (b.dataset.by) move(+b.dataset.by);
     else if ('edit' in b.dataset) { d.close(); openEntry(e.id); } else if ('pdf' in b.dataset) { d.close(); $('pdf').click(); }
-    else if (b.dataset.shot) { const i = r.children[at].querySelector('img'); i.src = await photoUrl(b.dataset.shot); }
-    else if ('ask' in b.dataset) ask(e, () => { const n = leaf(entries.get(e.id)); items[at].html = n.html; r.children[at].outerHTML = n.html; r.children[at].dataset.on = 1; r.children[at].classList.add('seen'); paint(r.children[at]); toast('Added to this memory'); });
+    else if (b.dataset.shot) { const i = r.children[at].querySelector('img[data-p]'), u = await photoUrl(b.dataset.shot); if (i && u) i.src = u; sweep(); }
+    else if ('ask' in b.dataset) ask(e, () => { const n = leaf(entries.get(e.id)); items[at].html = n.html; fill(at); r.children[at].classList.add('seen'); toast('Added to this memory'); });
     else if (b.dataset.ritual) { d.close(); ritual(+b.dataset.ritual); }
     else if ('star' in b.dataset) { try { await saveEntry({ ...e, star: !e.star }); } catch { return oops(); } starred(); toast(e.star ? 'No longer a highlight' : 'Added to your highlights'); sync(); } };
   if (!d.open) d.showModal(); r.scrollLeft = start * r.clientWidth; settle(); r.focus({ preventScroll: true });
@@ -370,7 +403,7 @@ const ritual = y => {
     const s = steps[at], end = at === steps.length - 1;
     d.innerHTML = `<div class="chead"><button class="glass rnd" data-${at ? 'back' : 'x'} aria-label="${at ? 'Back' : 'Close'}">${ic(at ? 'left' : 'x')}</button><span class="steps" aria-label="Step ${at + 1} of ${steps.length}">${steps.map((_, i) => `<i class="${i <= at ? 'on' : ''}"></i>`).join('')}</span><button class="go" data-next>${end ? 'Finish' : 'Next'}</button></div>` + ({
       last: () => `<p class="big">Last December, you wrote this</p><div class="oldletter">${esc(prev.letter)}</div>${fiveOf(y - 1).length ? `<h2>What made ${y - 1}</h2><div class="say5">${list5(fiveOf(y - 1))}</div>` : ''}`,
-      five: () => `<p class="big">Which five made your ${y}?</p><p class="soft" id="rCount"></p><div class="choose">${es.map(e => `<button class="${e.kind}" data-five="${esc(e.id)}" aria-pressed="${chosen5.includes(e.id)}">${e.photos[0] ? img(e.photos[0]) : '<i></i>'}<span><strong>${esc(title(e))}</strong><small>${shortDate(e.date)}${e.star ? '\u00a0★' : ''}</small></span><b>${ic('tick')}</b></button>`).join('')}</div>`,
+      five: () => `<p class="big">Which five made your ${y}?</p><p class="soft" id="rCount"></p><div class="choose">${es.map(e => `<button class="${e.kind}" data-five="${esc(e.id)}" aria-pressed="${chosen5.includes(e.id)}">${e.photos[0] ? tiny(e.photos[0]) : '<i></i>'}<span><strong>${esc(title(e))}</strong><small>${shortDate(e.date)}${e.star ? '\u00a0★' : ''}</small></span><b>${ic('tick')}</b></button>`).join('')}</div>`,
       letter: () => `<label class="big" for="rLetter">Write to yourself, a year from now</label><p class="soft">What are you glad about? What do you hope is true by then? It stays closed until December ${y + 1}.</p>${open ? `<textarea id="rLetter" rows="12" maxlength="20000" placeholder="Dear me,">${esc(letter)}</textarea>` : `<p class="sealed">${ic('mail')}<span>Sealed until December ${y + 1}</span></p><button class="text" data-unseal>Open it early</button>`}`,
       name: () => `<label class="big" for="rName">Give ${y} a name</label><p class="soft">It takes the place of “Your ${y}” above the pile.</p><textarea id="rName" rows="3" maxlength="120" placeholder="The year I…">${esc(name)}</textarea>`
     })[s](); d.scrollTop = 0; count(); paint(d);
@@ -844,7 +877,7 @@ const openJournal = () => {
     if (!d.open) d.showModal();
     d.innerHTML = `${top('')}<p class="big">${done.length ? `${count(done.length, 'entry is', 'entries are')} in Kept` : 'Nothing was added'}</p><p class="soft">${[m && count(m, 'memory', 'memories'), w && `${w} in Words`].filter(Boolean).join(', ')}</p>${notes.map(n => `<p class="note">${n}</p>`).join('')}<div class="acts" style="margin-top:26px"><button class="go" data-x>Done</button>${done.length ? '<button data-undo>Undo</button>' : ''}</div>`;
     d.undo = async () => { for (const [id, was] of done) { const e = entries.get(id); if (!e) continue;
-      if (busy || e.sha || was) await saveEntry({ ...e, deleted: true }); else { for (const p of e.photos) await run('photos', 'readwrite', o => o.delete(p)); await run('entries', 'readwrite', o => o.delete(id)); entries.delete(id); } } };
+      if (busy || e.sha || was) await saveEntry({ ...e, deleted: true }); else { for (const p of e.photos) { await run('photos', 'readwrite', o => o.delete(p)); forget(p); } await run('entries', 'readwrite', o => o.delete(id)); entries.delete(id); } } };
     navigator.storage?.persist?.().catch(() => {}); if (w && !m) go('words'); else if (m && dated().length) { year = Math.max(...done.map(([id]) => entries.get(id)).filter(e => e.kind !== 'thought').map(Y)); go('look'); } else draw();
   };
   d.oninput = ev => { const f = ev.target.dataset.f, b = ev.target.closest('[data-j]'); if (f && b) found.es.find(e => e.id === b.dataset.j)[f] = ev.target.value; };
