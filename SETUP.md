@@ -42,7 +42,7 @@ Repeat step 5 with a new key. Connecting restores every entry and photo.
 
 The ZIP is read on your phone. What you bring in is backed up to `kept-journal` like any other entry. Choosing the same ZIP again adds only what isn't there yet.
 
-A quote that opens with its author's name on a line of its own gets that name as its heading. One that opens with "Thoughts" is kept as your own. For quotes already in Kept, open **Words** and tap the card at the top to look over the names first.
+A quote that opens with its author's name on a line of its own gets that name as its heading. One that opens with "Thoughts" is kept as your own. A first line that is only a label, such as "Quotes" or "Mindset", is taken out. For quotes already in Kept, open **Words** and tap the card at the top to look over the names first.
 
 ## Installing a newer version of the app
 In the public `kept` repository, choose **Add file**, then **Upload files**, and drag in the new files. They replace the old ones. Wait a few minutes, then open Kept twice: the first opening fetches the new version and the second shows it. Your entries stay where they are. The icon changes only if you add the app to the Home Screen again, so leave it unless your backup is up to date.
