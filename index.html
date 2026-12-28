@@ -36,6 +36,9 @@
 <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3.5" y="5.5" width="17" height="13" rx="3"/><path d="M4.5 8l7.5 5.5L19.5 8"/></symbol>
 <symbol id="i-tick" viewBox="0 0 24 24"><path d="M5.5 12.5l4.3 4.3 8.7-9.3"/></symbol>
 <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.3 5.8.8-4.2 4 1 5.8-5.1-2.8-5.1 2.8 1-5.8-4.2-4 5.8-.8z"/></symbol>
+<symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 19.5S4.5 15 4.5 9.6A3.9 3.9 0 0112 7.9a3.9 3.9 0 017.5 1.7C19.5 15 12 19.5 12 19.5z"/></symbol>
+<symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 005.7 0l3-3a4 4 0 00-5.7-5.7l-1 1M14 10a4 4 0 00-5.7 0l-3 3a4 4 0 005.7 5.7l1-1"/></symbol>
+<symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.2A8 8 0 119.8 4.5a6.3 6.3 0 009.7 9.7z"/></symbol>
 <symbol id="i-quote" viewBox="0 0 24 24"><path d="M10 7.5C6.8 8.4 5 10.7 5 14v3h5v-5H7.4M19 7.5c-3.2.9-5 3.2-5 6.5v3h5v-5h-2.6"/></symbol>
 </defs></svg>
 <div id="glow" aria-hidden="true"></div>
@@ -49,6 +52,7 @@
     <div id="pile"></div>
     <div id="card"></div>
     <div class="acts" id="lookActs"><button class="go" id="replay"><svg><use href="#i-play"/></svg><span>Replay</span></button><button class="glass" id="remind">Remind me</button></div>
+    <button class="glass" id="hushed"><svg><use href="#i-moon"/></svg><span>A quiet look back</span></button>
     <div id="closing"></div>
     <div id="stars"></div>
     <div id="people"></div>
@@ -70,6 +74,7 @@
     <div class="top"><h1>Words</h1><button class="glass" id="wSelect">Select</button></div>
     <div id="wPick"></div>
     <div class="find" id="wTop"><svg><use href="#i-find"/></svg><input type="search" id="wFind" placeholder="Search words or names" aria-label="Search quotes and thoughts"></div>
+    <div class="pills" id="wFavs" role="group" aria-label="Show" hidden></div>
     <div id="wNames"></div>
     <div id="wList"></div>
     <div id="wEnd"></div>
@@ -111,6 +116,9 @@
 <dialog id="show" aria-label="Replay"></dialog>
 <dialog id="ritual" aria-label="Close the year"></dialog>
 <dialog id="ask" aria-label="Looking back"></dialog>
+<dialog id="ties" aria-label="Connect words and memories"></dialog>
+<dialog id="card-sheet" aria-label="Share as a picture"></dialog>
+<dialog id="quiet" aria-label="A quiet look back"></dialog>
 <dialog id="journal" aria-label="Bring in from Apple Journal"></dialog>
 <dialog id="ready" aria-label="File ready"></dialog>
 <div id="toast" role="status" hidden></div>
