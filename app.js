@@ -76,13 +76,13 @@ const clean = o => o && okId(o.id) && isDate(o.date) ? {
 /* ---------- if the app closes by itself ---------- */
 /* An iPhone ends a page without warning when something goes wrong, and starts it again. A short trail of steps, with no
    words or pictures in it, is kept on the phone so the next start can tell, go back to the same place and say what it was doing. */
-const VERSION = 17, began = Date.now();
+const VERSION = 18, RETRY = 17, began = Date.now();
 const recall = k => { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, jot = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const before = recall('kept-trail'), fell = before?.open === true && Array.isArray(before.lines) ? before : null;
 const trail = { v: VERSION, at: new Date().toISOString(), open: !document.hidden, reading: '', tab: 'look', lines: [] };
 const step = (what, more) => { trail.lines.push(`${((Date.now() - began) / 1000).toFixed(1)}s ${what}`); trail.lines = trail.lines.slice(-24); Object.assign(trail, more); jot('kept-trail', trail); };
-if (recall('kept-v') !== VERSION) { jot('kept-v', VERSION); jot('kept-plain'); jot('kept-simple'); } // a new version gets a fresh try
-if (fell) { jot('kept-fell', fell); if (fell.reading && fell.v === VERSION) jot(fell.tab === 'words' ? 'kept-simple' : 'kept-plain', 1); }
+if (!(recall('kept-v') >= RETRY)) { jot('kept-plain'); jot('kept-simple'); } jot('kept-v', VERSION); // a version that changes how posts open gets a fresh try
+if (fell) { jot('kept-fell', fell); if (fell.reading && fell.v >= RETRY) jot(fell.tab === 'words' || fell.of === 'thought' ? 'kept-simple' : 'kept-plain', 1); }
 let simple = !!recall('kept-simple'); // after a fall while reading in Words, they open on the edit page, which is built quite differently
 let noPics = !!recall('kept-plain'); // after a fall in the reader, pictures wait there until asked for
 const awake = on => { if (trail.open !== on) step(on ? 'back in front' : 'put away', { open: on }); };
@@ -248,13 +248,15 @@ const daysAgo = s => { const d = new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s
 const since = s => { const d = daysAgo(s), n = new Date(), m = (n.getFullYear() - +s.slice(0, 4)) * 12 + n.getMonth() - (+s.slice(5, 7) - 1) - (+s.slice(8) > n.getDate() ? 1 : 0), many = (x, u) => (x === 1 ? 'a ' : x + ' ') + u + (x === 1 ? '' : 's') + ' ago';
   return d < 0 ? '' : d === 0 ? 'today' : d === 1 ? 'yesterday' : d < 14 ? d + ' days ago' : m < 1 ? Math.round(d / 7) + ' weeks ago' : m < 12 ? many(m, 'month') : many(Math.floor(m / 12), 'year'); };
 const chance = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822519); h ^= h >>> 13; return ((h >>> 0) % 1e6 + 1) / 1e6; };
-/* What to bring back: anniversaries first, otherwise a different older entry each day. Starred, pictured and written-up ones come round more often. */
+/* Starred, pictured and written-up entries come round more often. */
 const weight = e => 1 + (five(Y(e)).has(e.id) ? 2 : 0) + (e.star ? 2 : 0) + (e.photos.length ? 1 : 0) + (e.note ? 1 : 0);
 const draws = (xs, seed, n) => xs.map(e => [chance(seed + e.id) ** (1 / weight(e)), e]).sort((a, b) => b[0] - a[0]).slice(0, n).map(x => x[1]);
-const memory = () => { const t = iso(), xs = live().filter(e => daysAgo(e.date) > 6), same = xs.filter(e => D(e) && e.date.slice(8) === t.slice(8) && (e.date.slice(5) === t.slice(5) || daysAgo(e.date) > 27));
-  const year = same.filter(e => e.date.slice(5) === t.slice(5)); return draws(year.length ? year : same.length ? same : xs, t, 1)[0] || null; };
-/* About one day in three it is a quote or a thought that comes back instead, but never in place of an anniversary. */
-const wordToday = m => { const t = iso(), xs = words().filter(e => daysAgo(e.date) > 6); if (!xs.length || (m && (D(m) && m.date.slice(5) === t.slice(5) || chance('w' + t) > .34))) return null; return draws(xs, 'w' + t, 1)[0]; };
+/* The box at the top of Look back: a new random pick each time the page is opened. Three times in four a quote or a thought,
+   otherwise an older entry, and nothing comes round again until many others have had a turn. */
+let shown = '', turned = (recall('kept-looked') || []).filter(okId);
+const repick = () => { const old = xs => { const o = xs.filter(e => daysAgo(e.date) > 6); return o.length ? o : []; }, ws = old(words()), ms = old(live()), pool = ws.length && (!ms.length || Math.random() < .75) ? ws : ms;
+  const rest = pool.filter(e => !turned.slice(0, Math.min(40, Math.floor(pool.length / 2))).includes(e.id) && (pool.length < 2 || e.id !== shown)); shown = draws(rest, Math.random() + 'l', 1)[0]?.id || '';
+  if (shown) { turned = [shown, ...turned.filter(i => i !== shown)].slice(0, 80); jot('kept-looked', turned); } };
 /* A year keeps its own page: a name, five defining moments, and a letter to open the next December. */
 const yid = y => 'year-' + y, yearDoc = y => { const d = entries.get(yid(y)); return d && !d.deleted ? d : null; };
 const five = y => new Set((yearDoc(y)?.five || []).filter(id => entries.get(id) && !entries.get(id).deleted && entries.get(id).kind !== 'thought'));
@@ -264,7 +266,7 @@ const inWindow = y => iso() >= y + '-12-10' && iso() <= y + 1 + '-01-31', opened
 /* How much room a moment takes: one of the five stands three tall, a highlight two. */
 const size = (e, f) => f.has(e.id) ? 3 : e.star ? 2 : 1;
 const stackOf = (b, f, two) => { let n = 0, half = false; for (const e of b) { const u = size(e, f); if (two && u === 1) { if (!half) n++; half = !half; } else { n += u; half = false; } } return n; };
-let fall = true, today = null, month = null, only = '';
+let fall = true, month = null, only = '';
 const TONE = { sport: ['#86D9A8', '#70CB96', '#9AE3B8'], life: ['#FF9674', '#F98560', '#FFA98C'], work: ['#78C2F7', '#5FB2EE', '#93D0FB'] };
 const drawLook = () => {
   const now = new Date(), es = live().filter(e => Y(e) === year).sort((a, b) => -byNew(a, b)), by = MON.map((_, m) => es.filter(e => M(e) === m));
@@ -273,7 +275,7 @@ const drawLook = () => {
   const key = (k, t) => `<button class="${k}" data-only="${k}" aria-pressed="${only === k}"><i class="dot ${k}"></i>${t}</button>`;
   $('hero').innerHTML = n ? `<p class="name">${esc(doc?.name || 'Your ' + year)}</p><div class="key">${key('life', 'Life')}${key('work', 'Work')}${sp ? key('sport', 'Activity') : ''}</div>` : `<p class="start">What will you remember from ${year}?</p><p class="soft">Tap a month below, or the plus button, and keep the first thing that comes to mind.</p>`;
   if (month != null && !by[month].length) month = null;
-  const mail = yearDoc(now.getFullYear() - 1), word = wordToday(today = memory());
+  const mail = yearDoc(now.getFullYear() - 1), back = entries.get(shown), pick = back && !back.deleted ? back : null, word = pick?.kind === 'thought' ? pick : null, today = word ? null : pick;
   $('memo').innerHTML = mail?.letter && !mail.read && opened(mail && now.getFullYear() - 1) ? `<button class="memo glass" data-letter="${now.getFullYear() - 1}"><i class="seal">${ic('mail')}</i><span><small>From you, a year ago</small><strong>Your letter is ready to open</strong></span>${ic('right')}</button>`
     : word ? `<button class="memo glass thought" data-word="${esc(word.id)}"><i>${ic('quote')}</i><span><small>${esc(headOf(word))}</small><strong>${esc(title(word))}</strong></span>${ic('right')}</button>`
     : today ? `<button class="memo glass ${today.kind}" data-open="${esc(today.id)}">${today.photos[0] ? tiny(today.photos[0]) : '<i></i>'}<span><small>Remember this? ${cap(since(today.date))}</small><strong>${esc(title(today))}</strong></span>${ic('right')}</button>` : ''; paint($('memo'));
@@ -384,7 +386,7 @@ const reel = (items, start = 0, other) => {
     s.className = n.className; s.replaceChildren(...n.childNodes); s.dataset.on = 1; paint(s); };
   const starred = () => { const e = here(); q('[data-edit]').hidden = !e; q('[data-star]').hidden = !e || e.kind === 'thought'; if (e) q('[data-star]').setAttribute('aria-pressed', e.star); };
   const settle = () => { const i = Math.round(r.scrollLeft / r.clientWidth); q('[data-by="-1"]').disabled = i < 1; q('[data-by="1"]').disabled = i >= items.length - 1; if (i === at) return; at = i;
-    d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; r.querySelectorAll('[data-on]').forEach(s => { const k = [...r.children].indexOf(s); if (Math.abs(k - i) > 1) { s.querySelectorAll('img').forEach(x => x.removeAttribute('src')); s.replaceChildren(); s.className = 'slide'; delete s.dataset.on; } }); const e = items[i].e; step(`page ${i + 1} of ${items.length}${e ? `, ${e.kind}, ${count(e.photos.length, 'picture')}${noPics ? ' held back' : ''}, ${(e.text + (e.note || '')).length} letters` : ''}`, { reading: e?.id || 'page' }); for (const k of [i, i + 1, i - 1]) if (r.children[k] && !r.children[k].dataset.on) fill(k); r.children[i].classList.add('seen'); starred(); sweep(); };
+    d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; r.querySelectorAll('[data-on]').forEach(s => { const k = [...r.children].indexOf(s); if (Math.abs(k - i) > 1) { s.querySelectorAll('img').forEach(x => x.removeAttribute('src')); s.replaceChildren(); s.className = 'slide'; delete s.dataset.on; } }); const e = items[i].e; step(`page ${i + 1} of ${items.length}${e ? `, ${e.kind}, ${count(e.photos.length, 'picture')}${noPics ? ' held back' : ''}, ${(e.text + (e.note || '')).length} letters` : ''}`, { reading: e?.id || 'page', of: e?.kind || '' }); for (const k of [i, i + 1, i - 1]) if (r.children[k] && !r.children[k].dataset.on) fill(k); r.children[i].classList.add('seen'); starred(); sweep(); };
   const move = n => r.scrollTo({ left: (at + n) * r.clientWidth, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
   r.onscroll = settle; d.onkeydown = e => { const n = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (n) { e.preventDefault(); move(n); } };
   /* The reader covers the whole screen, so the pictures behind it can wait until it closes. */
@@ -512,7 +514,7 @@ document.addEventListener('click', ev => { const b = ev.target.closest('[data-wo
   /* An iPhone closed the app when a post was opened straight from a tap on its picture, so the tap is allowed to finish first.
      Only the nearest pages are handed to the reader, as the whole of Words can be hundreds. */
   tapping = true; step(`tapped ${ev.target.tagName} in ${b.className}`); document.activeElement?.blur?.();
-  setTimeout(() => { tapping = false; if (document.querySelector('dialog[open]') || tab !== 'words') return; const e = entries.get(id); if (!e) return; if (simple) { step('edit page instead', { reading: id }); return openWord(e); }
+  setTimeout(() => { tapping = false; if (document.querySelector('dialog[open]')) return; const e = entries.get(id); if (!e) return; if (simple) { step('edit page instead', { reading: id }); return openWord(e); }
     const ids = b.isConnected && b.closest('#wList') ? [...$('wList').querySelectorAll('[data-word]')].map(x => x.dataset.word) : words().sort(byNew).map(e => e.id), at = Math.max(0, ids.indexOf(id)), from = Math.max(0, at - 20);
     reel(ids.slice(from, at + 21).map(i => wordLeaf(entries.get(i))), at - from); }, 80); });
 const openWord = e => {
@@ -990,14 +992,15 @@ const draw = () => { years(); drawStatus(); ({ timeline: drawTimeline, look: dra
 const TABS = ['look', 'timeline', 'words', 'sport'];
 const go = t => {
   step('tab ' + t, { tab: t });
-  const turn = () => { tab = t; toastEl.hidden = true; picking = null; document.body.classList.remove('picking'); $('wBar').hidden = true; listKey = ''; if (t === 'words') feature(); if (t === 'look') { fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s === 'words' ? 'words-page' : s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
+  const turn = () => { tab = t; toastEl.hidden = true; picking = null; document.body.classList.remove('picking'); $('wBar').hidden = true; listKey = ''; if (t === 'words') feature(); if (t === 'look') { repick(); fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s === 'words' ? 'words-page' : s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
   if (t !== tab && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches) document.startViewTransition(turn); else turn();
 };
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go(b.dataset.tab));
 document.addEventListener('click', e => { const o = e.target.closest('[data-open]'), y = e.target.closest('[data-y]'); if (o) { const e = entries.get(o.dataset.open); if (tab === 'sport' || e?.kind === 'sport' && !e.star || (tab === 'timeline' && filter === 'work' && $('casOnly').checked)) openEntry(o.dataset.open); else openMemory(o); } if (y) { year += +y.dataset.y; fall = true; month = picked = null; draw(); } });
 addEventListener('online', () => sync());
 let left = 0, day = iso(); // a date picked for backfilling doesn't linger into the next day's entries
-document.addEventListener('visibilitychange', () => { if (document.hidden) { left = Date.now(); if ($('ritual').open) $('ritual').keep(); } else { if (Date.now() - left > 18e5 && !$('line').value && !fresh.length) when = ''; if ($('compose').open) drawAdd(); if (day !== iso()) { day = iso(); picked = null; if (!document.querySelector('dialog[open]')) draw(); } if (tab === 'words' && !picking && !document.querySelector('dialog[open]') && Date.now() - left > 60000) { feature(); if ($('main').scrollTop < 400) drawWords(); } if (pending() || state) sync(); else drawStatus(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { left = Date.now(); if ($('ritual').open) $('ritual').keep(); } else { if (Date.now() - left > 18e5 && !$('line').value && !fresh.length) when = ''; if ($('compose').open) drawAdd(); if (day !== iso()) { day = iso(); picked = null; if (!document.querySelector('dialog[open]')) draw(); } if (tab === 'words' && !picking && !document.querySelector('dialog[open]') && Date.now() - left > 60000) { feature(); if ($('main').scrollTop < 400) drawWords(); } if (tab === 'look' && !document.querySelector('dialog[open]') && Date.now() - left > 10000 && $('main').scrollTop < 400) { repick(); drawLook(); }
+  if (pending() || state) sync(); else drawStatus(); } });
 
 (async () => {
   try { idb = await openDb(); for (const e of await all('entries')) entries.set(e.id, e); conf = await get('meta', 'conf') || null; last = await get('meta', 'last') || 0; declined = new Set(await get('meta', 'names-no') || []); lastNames = await get('meta', 'names-undo') || null; learned = new Set(await get('meta', 'labels') || []); }
@@ -1006,7 +1009,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) { lef
   if (!dated().some(e => Y(e) === year) && dated().length) year = Math.max(...dated().map(Y));
   step(`${count(entries.size, 'entry', 'entries')}, ${conf ? 'backup on' : 'no backup'}`);
   go(fell && TABS.includes(fell.tab) ? fell.tab : 'look'); sync();
-  if (fell) { $('fell').innerHTML = `<div class="fell"><strong>Kept closed by itself</strong><p>${simple && fell.tab === 'words' ? 'It happened while a post was open. Words now open on their edit page, so you can read, change and move them.' : fell.reading ? 'It happened while a post was open. Posts now open without their picture until you ask for it, so you can read, edit and move them.' : 'You’re back where you were.'} Nothing you saved is lost.</p><div class="acts"><button data-fell>What happened</button><button data-unfell>Hide</button></div></div>`;
+  if (fell) { $('fell').innerHTML = `<div class="fell"><strong>Kept closed by itself</strong><p>${simple && (fell.tab === 'words' || fell.of === 'thought') ? 'It happened while a post was open. Words now open on their edit page, so you can read, change and move them.' : fell.reading ? 'It happened while a post was open. Posts now open without their picture until you ask for it, so you can read, edit and move them.' : 'You’re back where you were.'} Nothing you saved is lost.</p><div class="acts"><button data-fell>What happened</button><button data-unfell>Hide</button></div></div>`;
     if (fell.reading) setTimeout(() => { const b = document.querySelector(`#wList [data-word="${CSS.escape(fell.reading)}"], #list [data-open="${CSS.escape(fell.reading)}"]`); if (b) { b.scrollIntoView({ block: 'center' }); $('main').scrollTop -= 1; toast('This is the one you were opening'); } }, 700); }
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
