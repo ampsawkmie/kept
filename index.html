@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Kept">
 <meta name="color-scheme" content="dark">
-<meta name="theme-color" content="#070709">
+<meta name="theme-color" content="#184560">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
 <link rel="icon" href="icon-180.png">
@@ -66,7 +66,8 @@
     <div id="list"></div>
   </section>
   <section id="words-page" hidden>
-    <div class="top"><h1>Words</h1></div>
+    <div class="top"><h1>Words</h1><button class="glass" id="wSelect">Select</button></div>
+    <div id="wPick"></div>
     <div class="find" id="wTop"><svg><use href="#i-find"/></svg><input type="search" id="wFind" placeholder="Search words or names" aria-label="Search quotes and thoughts"></div>
     <div id="wNames"></div>
     <div id="wList"></div>
@@ -81,6 +82,7 @@
   <div class="tabs"><i id="ind" aria-hidden="true"></i><button data-tab="look"><svg><use href="#i-pile"/></svg>Look back</button><button data-tab="timeline"><svg><use href="#i-list"/></svg>Timeline</button><button data-tab="words"><svg><use href="#i-quote"/></svg>Words</button><button data-tab="sport"><svg><use href="#i-sport"/></svg>Activity</button></div>
   <button id="plus" aria-label="Add something"><svg><use href="#i-add"/></svg></button>
 </nav>
+<div id="wBar" hidden><p id="wCount" role="status"></p><button data-all>All</button><button data-move="life">Life</button><button data-move="work">Work</button></div>
 <dialog id="compose" aria-label="Add something">
   <div class="chead"><button class="glass rnd" id="cShut" aria-label="Close"><svg><use href="#i-x"/></svg></button>
     <span class="when glass"><label for="day" id="dayText"></label><input type="date" id="day" aria-label="Date"></span>
