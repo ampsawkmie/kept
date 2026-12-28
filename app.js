@@ -1,0 +1,653 @@
+'use strict';
+{
+/* ---------- small helpers ---------- */
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const MON = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const pad = n => String(n).padStart(2, '0');
+const iso = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const Y = e => +e.date.slice(0, 4), M = e => +e.date.slice(5, 7) - 1, D = e => +e.date.slice(8) || 0;
+const shortDate = s => { const e = { date: s }; return (D(e) ? D(e) + ' ' : '') + MON[M(e)].slice(0, 3); };
+const fullDate = s => { const e = { date: s }; return (D(e) ? D(e) + ' ' : '') + MON[M(e)] + ' ' + Y(e); };
+const span = e => fullDate(e.date) + (e.end ? ' to ' + fullDate(e.end) : '');
+const title = e => e.text || (e.kind === 'sport' ? sesTitle(e) : 'A photo');
+const NAME = { life: 'Life', work: 'Work', sport: 'Activity' }, INK = { life: '#D9836F', work: '#6F93CF', sport: '#5FA57C' };
+/* activities */
+const ACT = { run: 'Run', tt: 'Table tennis', walk: 'Walk or hike' }, FAR = { run: 1, walk: 1 };
+const num = (v, max) => { const n = typeof v === 'number' ? v : parseFloat(String(v ?? '').replace(',', '.')); return Number.isFinite(n) && n > 0 ? Math.min(max, Math.round(n * 100) / 100) : 0; };
+const mins = m => { m = Math.round(m); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h' + (m % 60 ? ' ' + m % 60 + ' min' : ''); };
+const big = n => (Math.round(n * 10) / 10).toLocaleString('en-IN');
+const sesTitle = e => ACT[e.sport];
+const sesSub = e => [e.mins && mins(e.mins), e.km && e.km + ' km'].filter(Boolean).join(', ') || ACT[e.sport];
+const newId = () => iso().replaceAll('-', '') + '-' + Array.from(crypto.getRandomValues(new Uint8Array(5)), b => pad(b.toString(16))).join('');
+const isDate = s => typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?$/.test(s);
+const okId = s => typeof s === 'string' && /^[\w-]{6,60}$/.test(s);
+const ic = n => `<svg aria-hidden="true"><use href="#i-${n}"/></svg>`;
+const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const weekday = s => WD[new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8)).getDay()];
+const cap = s => s && s[0].toUpperCase() + s.slice(1);
+const dot = e => `<i class="dot ${e.kind}${e.sport ? ' a-' + e.sport : ''}"></i>`;
+const byNew = (a, b) => b.date.localeCompare(a.date) || b.made - a.made;
+
+/* ---------- storage on the phone ---------- */
+let idb;
+const openDb = () => new Promise((ok, no) => {
+  const r = indexedDB.open('kept', 1);
+  r.onupgradeneeded = () => { r.result.createObjectStore('entries', { keyPath: 'id' }); r.result.createObjectStore('photos', { keyPath: 'id' }); r.result.createObjectStore('meta'); };
+  r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error);
+});
+const run = (store, mode, fn) => new Promise((ok, no) => {
+  const t = idb.transaction(store, mode), q = fn(t.objectStore(store));
+  t.oncomplete = () => ok(q?.result); t.onerror = t.onabort = () => no(t.error);
+});
+const put = (s, v, k) => run(s, 'readwrite', o => o.put(v, k));
+const get = (s, k) => run(s, 'readonly', o => o.get(k));
+const all = s => run(s, 'readonly', o => o.getAll());
+
+let entries = new Map(), conf = null, last = 0;
+const kept = () => [...entries.values()].filter(e => !e.deleted && e.kind !== 'year');
+const sessions = () => kept().filter(e => e.kind === 'sport');
+/* Life, Work, and only those sessions marked as a highlight, so training doesn't bury the year. */
+const yearDocs = () => [...entries.values()].filter(e => e.kind === 'year' && !e.deleted);
+const live = () => kept().filter(e => e.kind !== 'sport' || e.star);
+const saveEntry = async e => { e.updated = Math.max(Date.now(), (e.updated || 0) + 1); e.dirty = true; await put('entries', e); entries.set(e.id, e); };
+
+/* A saved or restored record is rebuilt field by field, so nothing unexpected gets in. */
+const str = (v, n = 10000) => typeof v === 'string' ? v.slice(0, n) : '';
+const names = v => { const known = new Map(); for (const e of entries.values()) for (const n of e.who || []) known.set(n.toLowerCase(), n); const out = [];
+  for (let n of (Array.isArray(v) ? v : String(v || '').split(/,|&|\sand\s/i))) { n = str(n, 60).trim().replace(/\s+/g, ' '); if (n && !out.some(x => x.toLowerCase() === n.toLowerCase())) out.push(known.get(n.toLowerCase()) || n); } return out.slice(0, 20); };
+const and = xs => xs.length < 2 ? xs.join('') : xs.slice(0, -1).join(', ') + ' and ' + xs.at(-1);
+const clean = o => o && okId(o.id) && isDate(o.date) ? {
+  id: o.id, kind: ['work', 'sport', 'year'].includes(o.kind) ? o.kind : 'life', text: str(o.text, 2000), date: o.date, end: isDate(o.end) ? o.end : '',
+  note: str(o.note), star: !!o.star, cas: !!o.cas, type: str(o.type, 80), role: str(o.role, 200), org: str(o.org, 200), level: str(o.level, 40),
+  photos: (Array.isArray(o.photos) ? o.photos : []).filter(okId), made: +o.made || 0, updated: +o.updated || 0, deleted: !!o.deleted,
+  who: names(Array.isArray(o.who) ? o.who : []), later: (Array.isArray(o.later) ? o.later : []).filter(l => l && isDate(l.at) && str(l.text)).slice(0, 50).map(l => ({ at: l.at, text: str(l.text, 4000) })),
+  ...(o.kind === 'year' ? { name: str(o.name, 120), letter: str(o.letter, 20000), five: (Array.isArray(o.five) ? o.five : []).filter(okId).slice(0, 5), done: !!o.done, read: !!o.read } : {}),
+  ...(o.kind === 'sport' ? { sport: ACT[o.sport] ? o.sport : 'run', km: num(o.km, 1000), mins: num(o.mins, 6000), ...Object.fromEntries(['floors', 'gf', 'ga'].filter(k => num(o[k], 1e5)).map(k => [k, num(o[k], 1e5)])), ...(o.opp ? { opp: str(o.opp, 80) } : {}) } : {})
+} : null;
+
+/* ---------- photos ---------- */
+const urls = new Map();
+const photoUrl = async id => {
+  if (urls.has(id)) return urls.get(id);
+  const p = await get('photos', id); if (!p) return '';
+  const u = URL.createObjectURL(new Blob([p.data], { type: 'image/jpeg' })); urls.set(id, u); return u;
+};
+const img = (id, alt = '') => `<img data-p="${esc(id)}" alt="${esc(alt)}">`;
+const paint = root => root.querySelectorAll('img[data-p]').forEach(async i => { const u = await photoUrl(i.dataset.p); if (u) i.src = u; else i.remove(); });
+/* toBlob may wait seconds for the browser to be idle; this encodes at once, with a breath between pictures. */
+const jpeg = async (c, q) => { await new Promise(r => setTimeout(r)); const u = c.toDataURL('image/jpeg', q); if (!u.startsWith('data:image/jpeg')) throw new Error('encode'); return unb64(u.slice(u.indexOf(',') + 1)); };
+const addPhotos = async files => {
+  const ids = []; let bad = 0;
+  for (const f of files) try {
+    const u = URL.createObjectURL(f), im = new Image(); im.src = u; await im.decode();
+    const s = Math.min(1, 1800 / Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.round(im.naturalWidth * s); c.height = Math.round(im.naturalHeight * s);
+    const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height); x.drawImage(im, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(u);
+    const b = await jpeg(c, .84), id = newId();
+    await put('photos', { id, data: b.buffer, sent: false }); ids.push(id);
+  } catch { bad++; }
+  if (bad) toast(bad === 1 ? 'One photo couldn’t be read' : `${bad} photos couldn’t be read`);
+  return ids;
+};
+const thumbs = ids => ids.map((p, i) => `<div>${img(p)}<button type="button" data-rm="${i}" aria-label="Remove photo"></button></div>`).join('');
+
+/* ---------- toast ---------- */
+let tt; const toastEl = $('toast');
+const toast = (msg, ...acts) => {
+  const t = toastEl; t.textContent = msg; clearTimeout(tt);
+  const host = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body; host.append(t);
+  for (const [name, fn] of acts) { const b = document.createElement('button'); b.textContent = name; b.onclick = () => { t.hidden = true; fn(); }; t.append(b); }
+  t.hidden = false; tt = setTimeout(() => t.hidden = true, acts.length ? 7000 : 3500);
+};
+const oops = () => toast('That couldn’t be saved. Your phone may be out of space.');
+document.querySelectorAll('dialog').forEach(d => { d.addEventListener('close', () => { if (d.contains(toastEl)) document.body.append(toastEl); }); });
+
+/* ---------- Add ---------- */
+let tab = 'look', landed = null, year = new Date().getFullYear(), when = '', kind = 'life', chosen = false, fresh = [], picked = null, filter = '';
+const WORK = /\b(papers?|publi\w+|seminars?|conferences?|workshops?|lectures?|class(es)?|students?|exams?|marking|marked|scripts?|syllabus|committees?|meetings?|college|university|department|semester|research|certificates?|courses?|faculty|webinars?|talks?|reports?|projects?|societ(y|ies)|refere\w+|review\w*|curriculum|notes|promotion|colleagues?|invigilat\w+|naac|swayam|fdp)\b/i;
+const press = (sel, attr, v) => document.querySelectorAll(sel).forEach(b => b.setAttribute('aria-pressed', b.dataset[attr] === v));
+const draft = () => { try { localStorage.setItem('kept-draft', JSON.stringify({ text: $('line').value, who: $('who').value, when, kind, chosen, fresh })); } catch {} };
+/* The one place where anything is added: a line for Life or Work, or time for an activity. */
+const drawAdd = () => {
+  const n = new Date(), sport = kind === 'sport'; if (sport && when.length === 7) when += '-01';
+  $('dayText').textContent = !when ? 'Today, ' + n.getDate() + ' ' + MON[n.getMonth()].slice(0, 3) : when.length === 7 ? 'Some time in ' + MON[+when.slice(5) - 1] : shortDate(when) + ' ' + when.slice(0, 4);
+  $('today').hidden = !when; $('day').max = iso(); $('day').value = when.length === 10 ? when : when ? when + '-01' : iso();
+  press('#compose [data-kind]', 'kind', kind); $('compose').className = kind; $('words').hidden = sport; $('log').hidden = !sport;
+  $('newPhotos').innerHTML = thumbs(fresh); paint($('newPhotos')); $('names').innerHTML = people().slice(0, 40).map(p => `<option value="${esc(p.name)}">`).join('');
+};
+$('who').oninput = () => draft();
+/* everyone mentioned, most recent first: never ranked by how often */
+const people = () => { const by = new Map(); live().sort(byNew).forEach(e => e.who?.forEach(n => { const k = n.toLowerCase(); if (!by.has(k)) by.set(k, { name: n, es: [] }); by.get(k).es.push(e); })); return [...by.values()]; };
+const compose = k => { if (k) { kind = k; chosen = true; } else if (kind === 'sport') { kind = 'life'; chosen = false; } drawAdd(); if (kind === 'sport') drawLog(); if (!$('compose').open) $('compose').showModal(); $('compose').scrollTop = 0; if (kind !== 'sport') $('line').focus(); };
+$('plus').onclick = () => compose(tab === 'sport' ? 'sport' : '');
+$('cShut').onclick = () => $('compose').close();
+const row = (e, month) => { const sub = [e.type, e.role, e.org].filter(Boolean).join(', ');
+  return `<button class="row" data-open="${esc(e.id)}"><time><b>${D(e) || '–'}</b><span>${month || !D(e) ? MON[M(e)].slice(0, 3) : weekday(e.date)}</span></time><span><strong>${esc(title(e))}</strong><small>${dot(e)}<span>${e.kind === 'sport' ? esc((e.text ? ACT[e.sport] + ', ' : '') + sesSub(e)) : NAME[e.kind]}${e.cas ? (sub ? ', ' + esc(sub) : ', CAS') + (e.photos.length ? '' : ' <span class="bad">Proof missing</span>') : ''}${e.star ? '\u00a0★' : ''}</span></small></span>${e.photos[0] ? img(e.photos[0]) : '<span></span>'}</button>`; };
+const shot = e => `<button class="shot" data-open="${esc(e.id)}">${img(e.photos[0])}<span><small>${dot(e)}${D(e) ? weekday(e.date) + ' ' + shortDate(e.date) : MON[M(e)]}${e.star ? '\u00a0★' : ''}</small><strong>${esc(title(e))}</strong></span></button>`;
+$('line').oninput = () => { if (!chosen) { kind = WORK.test($('line').value) ? 'work' : 'life'; press('#compose [data-kind]', 'kind', kind); $('compose').className = kind; } draft(); };
+document.querySelectorAll('#compose [data-kind]').forEach(b => b.onclick = () => { kind = b.dataset.kind; chosen = true; drawAdd(); if (kind === 'sport') drawLog(); else $('line').focus(); draft(); });
+$('day').onclick = () => { try { $('day').showPicker(); } catch {} };
+$('day').onchange = () => { const v = $('day').value; when = !v || v === iso() ? '' : v; drawAdd(); draft(); };
+$('today').onclick = () => { when = ''; drawAdd(); draft(); };
+$('pics').onchange = async () => { const f = [...$('pics').files]; $('pics').value = ''; fresh.push(...await addPhotos(f)); drawAdd(); draft(); };
+$('newPhotos').onclick = e => { const i = e.target.dataset.rm; if (i != null) { fresh.splice(+i, 1); drawAdd(); draft(); } };
+let saving = false;
+$('keep').onclick = async () => {
+  if (kind === 'sport') return $('log').requestSubmit();
+  const text = $('line').value.trim(); if (saving) return; if (!text && !fresh.length) { $('line').focus(); return; }
+  saving = true;
+  const e = clean({ id: newId(), kind, text, who: names($('who').value), date: when || iso(), photos: fresh, made: Date.now() });
+  try { await saveEntry(e); } catch { saving = false; return oops(); }
+  saving = false; $('line').value = $('who').value = ''; fresh = []; chosen = false; kind = 'life'; draft(); $('line').blur(); $('compose').close();
+  year = Y(e); month = null; only = ''; picked = landed = e.id; draw(); $('main').scrollTop = tab === 'look' ? 0 : $('main').scrollTop;
+  toast('Kept', ['Add details', () => openEntry(e.id)], ['Undo', async () => {
+    try { await saveEntry({ ...entries.get(e.id), deleted: true }); } catch { return oops(); } $('line').value = e.text; $('who').value = e.who.join(', '); fresh = e.photos; kind = e.kind; chosen = true; draw(); draft(); sync(); compose(e.kind); }]);
+  navigator.storage?.persist?.().catch(() => {}); sync();
+};
+
+/* ---------- Timeline ---------- */
+const inPeriod = e => { const d = e.date.length === 7 ? e.date + '-15' : e.date, f = $('from').value, t = $('to').value; return (!f || (e.end || d) >= f) && (!t || d <= t); };
+const casItems = () => live().filter(e => e.cas && inPeriod(e)).sort((a, b) => -byNew(a, b));
+const drawTimeline = () => {
+  const q = $('find').value.trim().toLowerCase(), cas = filter === 'work' && $('casOnly').checked, wide = q || cas;
+  $('casBar').hidden = filter !== 'work'; document.querySelectorAll('.casx').forEach(x => x.style.display = cas ? '' : 'none'); press('#filter button', 'f', filter); document.querySelector('#timeline .yr').hidden = !!wide;
+  const es = live().filter(e => (wide || Y(e) === year) && (cas ? e.cas && inPeriod(e) : !filter || e.kind === filter) &&
+    (!q || [title(e), e.sport ? ACT[e.sport] : '', e.note, e.type, e.role, e.org, ...(e.who || []), ...(e.later || []).map(l => l.text)].join(' ').toLowerCase().includes(q))).sort(byNew);
+  $('casPdf').disabled = $('casCopy').disabled = !casItems().length;
+  let h = '', was = '';
+  const key = e => MON[M(e)] + (wide ? ' ' + Y(e) : '');
+  for (const e of es) { const k = key(e); if (k !== was) h += (was ? '</div>' : '') + `<h2>${was = k}</h2><div class="group">`; h += e.photos[0] && !cas ? shot(e) : row(e); }
+  $('list').innerHTML = h ? h + '</div>' : `<div class="none"><b>${q ? 'No matches' : cas ? 'No CAS entries here' : `Nothing in ${year} yet`}</b>${q ? 'Try another word.' : cas ? 'Open a Work entry and switch on CAS to collect it here with its certificate.' : 'Entries you keep will appear here by month.'}</div>`;
+  paint($('list'));
+};
+$('find').oninput = drawTimeline; $('from').onchange = $('to').onchange = $('casOnly').onchange = drawTimeline;
+$('filter').onclick = e => { const f = e.target.dataset.f; if (f != null) { filter = f; drawTimeline(); } };
+$('casCopy').onclick = async () => {
+  const s = casItems().map((e, i) => `${i + 1}. ${title(e)}\n   ${[span(e), e.type, e.role, e.org, e.level].filter(Boolean).join('; ')}`).join('\n');
+  try { await navigator.clipboard.writeText(s); toast('Copied'); } catch { toast('Copying didn’t work'); }
+};
+
+/* ---------- Look back ---------- */
+const daysAgo = s => { const d = new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8) || 15), n = new Date(); return Math.round((new Date(n.getFullYear(), n.getMonth(), n.getDate()) - d) / 864e5); };
+const since = s => { const d = daysAgo(s), n = new Date(), m = (n.getFullYear() - +s.slice(0, 4)) * 12 + n.getMonth() - (+s.slice(5, 7) - 1) - (+s.slice(8) > n.getDate() ? 1 : 0), many = (x, u) => (x === 1 ? 'a ' : x + ' ') + u + (x === 1 ? '' : 's') + ' ago';
+  return d < 0 ? '' : d === 0 ? 'today' : d === 1 ? 'yesterday' : d < 14 ? d + ' days ago' : m < 1 ? Math.round(d / 7) + ' weeks ago' : m < 12 ? many(m, 'month') : many(Math.floor(m / 12), 'year'); };
+const chance = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); h ^= h >>> 15; h = Math.imul(h, 2246822519); h ^= h >>> 13; return ((h >>> 0) % 1e6 + 1) / 1e6; };
+/* What to bring back: anniversaries first, otherwise a different older entry each day. Starred, pictured and written-up ones come round more often. */
+const weight = e => 1 + (five(Y(e)).has(e.id) ? 2 : 0) + (e.star ? 2 : 0) + (e.photos.length ? 1 : 0) + (e.note ? 1 : 0);
+const draws = (xs, seed, n) => xs.map(e => [chance(seed + e.id) ** (1 / weight(e)), e]).sort((a, b) => b[0] - a[0]).slice(0, n).map(x => x[1]);
+const memory = () => { const t = iso(), xs = live().filter(e => daysAgo(e.date) > 6), same = xs.filter(e => D(e) && e.date.slice(8) === t.slice(8) && (e.date.slice(5) === t.slice(5) || daysAgo(e.date) > 27));
+  const year = same.filter(e => e.date.slice(5) === t.slice(5)); return draws(year.length ? year : same.length ? same : xs, t, 1)[0] || null; };
+/* A year keeps its own page: a name, five defining moments, and a letter to open the next December. */
+const yid = y => 'year-' + y, yearDoc = y => { const d = entries.get(yid(y)); return d && !d.deleted ? d : null; };
+const five = y => new Set((yearDoc(y)?.five || []).filter(id => entries.get(id) && !entries.get(id).deleted));
+const fiveOf = y => [...five(y)].map(id => entries.get(id)).sort((a, b) => -byNew(a, b));
+const saveYear = async (y, patch) => { const was = entries.get(yid(y)), next = clean({ made: Date.now(), ...was, ...patch, deleted: false, id: yid(y), kind: 'year', date: y + '-12-31' }); if (was?.sha) next.sha = was.sha; await saveEntry(next); };
+const inWindow = y => iso() >= y + '-12-10' && iso() <= y + 1 + '-01-31', opened = y => iso() >= y + 1 + '-12-01';
+/* How much room a moment takes: one of the five stands three tall, a highlight two. */
+const size = (e, f) => f.has(e.id) ? 3 : e.star ? 2 : 1;
+const stackOf = (b, f, two) => { let n = 0, half = false; for (const e of b) { const u = size(e, f); if (two && u === 1) { if (!half) n++; half = !half; } else { n += u; half = false; } } return n; };
+let fall = true, today = null, month = null, only = '';
+const TONE = { sport: ['#6FCF9B', '#5DBD89', '#83DCAC'], life: ['#FF8A73', '#F0775F', '#FF9F8B'], work: ['#6E9BFF', '#5C89F2', '#86ADFF'] };
+const drawLook = () => {
+  const now = new Date(), es = live().filter(e => Y(e) === year).sort((a, b) => -byNew(a, b)), by = MON.map((_, m) => es.filter(e => M(e) === m));
+  const n = es.length, sp = es.some(e => e.kind === 'sport'), doc = yearDoc(year), f = five(year);
+  if (only === 'sport' && !sp) only = '';
+  const key = (k, t) => `<button class="${k}" data-only="${k}" aria-pressed="${only === k}"><i class="dot ${k}"></i>${t}</button>`;
+  $('hero').innerHTML = n ? `<p class="name">${esc(doc?.name || 'Your ' + year)}</p><div class="key">${key('life', 'Life')}${key('work', 'Work')}${sp ? key('sport', 'Activity') : ''}</div>` : `<p class="start">What will you remember from ${year}?</p><p class="soft">Tap a month below, or the plus button, and keep the first thing that comes to mind.</p>`;
+  if (month != null && !by[month].length) month = null;
+  const mail = yearDoc(now.getFullYear() - 1); today = memory();
+  $('memo').innerHTML = mail?.letter && !mail.read && opened(mail && now.getFullYear() - 1) ? `<button class="memo glass" data-letter="${now.getFullYear() - 1}"><i class="seal">${ic('mail')}</i><span><small>From you, a year ago</small><strong>Your letter is ready to open</strong></span>${ic('right')}</button>`
+    : today ? `<button class="memo glass ${today.kind}" data-open="${esc(today.id)}">${today.photos[0] ? img(today.photos[0]) : '<i></i>'}<span><small>Remember this? ${cap(since(today.date))}</small><strong>${esc(title(today))}</strong></span>${ic('right')}</button>` : ''; paint($('memo'));
+  if (!es.some(e => e.id === picked)) picked = null;
+  // Tiles are as large as the fullest month allows. A very full year goes two abreast.
+  const room = Math.min(360, Math.max(210, innerHeight * .34)), two = Math.max(...by.map(b => stackOf(b, f))) > 17, rows = Math.max(1, ...by.map(b => stackOf(b, f, two))), gap = two ? 2 : 3;
+  const h = Math.max(2, Math.min(two ? 20 : 30, room / rows - gap)), r = Math.min(two ? 5 : 9, h / 2.4);
+  const p = $('pile'); p.className = [two ? 'two' : '', only && 'only-' + only, month != null ? 'bymonth' : '', fall ? 'fall' : ''].join(' '); fall = false;
+  p.style.setProperty('--h', h + 'px'); p.style.setProperty('--r', r + 'px'); p.style.setProperty('--g', gap + 'px'); p.style.setProperty('--tall', Math.max(110, rows * (h + gap)) + 'px');
+  p.innerHTML = by.map((b, m) => {
+    const later = year === now.getFullYear() && m > now.getMonth(), here = year === now.getFullYear() && m === now.getMonth();
+    return `<div class="mo${here ? ' now' : ''}${month === m ? ' on' : ''}"><div class="pl">${b.length ? b.map((e, i) => `<button class="st ${e.kind} u${size(e, f)}${e.id === landed ? ' land' : ''}" data-pick="${esc(e.id)}" aria-pressed="${month == null && e.id === picked}" aria-label="${esc(title(e))}, ${esc(fullDate(e.date))}" style="--u:${size(e, f)};--t:${TONE[e.kind][(i * 2 + m) % 3]};animation-delay:${Math.min(900, m * 28 + i * (two ? 16 : 45))}ms">${e.photos[0] && h * size(e, f) > 15 ? img(e.photos[0]) : ''}</button>`).join('') : later ? '' : `<button class="more" data-month="${m}" aria-label="Add something from ${MON[m]}">${ic('add')}</button>`}</div><button class="ml" data-m="${m}" ${b.length ? '' : 'disabled '}aria-label="${MON[m]}, ${b.length} kept" aria-pressed="${month === m}">${MON[m][0]}</button></div>`;
+  }).join('');
+  if (only === 'sport' && !sp) only = '';
+  landed = null; paint(p); drawCard();
+  $('lookActs').hidden = !live().length; $('replay').hidden = $('pdf').hidden = !n; $('replay').querySelector('span').textContent = 'Replay ' + year;
+  const best = r => (r.es.find(e => five(Y(e)).has(e.id)) || r.es.find(e => e.star) || r.es.at(-1));
+  const rs = periods(); $('recaps').innerHTML = rs.length ? `<h2>Look back on</h2><div class="shelf covers">${rs.map((r, i) => `<button data-recap="${i}">${r.pic ? img(r.pic) : heap(r.es, 18)}<span><strong>${r.name}</strong><small>${esc(title(best(r)))}</small></span></button>`).join('')}</div>` : ''; paint($('recaps'));
+  const st = f.size ? fiveOf(year) : es.filter(e => e.star); $('stars').innerHTML = st.length ? `<h2>${f.size ? `The ${f.size === 5 ? 'five' : 'moments'} that made ${year}` : 'Highlights'}</h2><div class="shelf">` + st.map(e => `<button class="${e.kind}" data-open="${esc(e.id)}">${e.photos[0] ? img(e.photos[0]) : dot(e)}<span><strong>${esc(title(e))}</strong><small>${shortDate(e.date)}</small></span></button>`).join('') + '</div>' : ''; paint($('stars'));
+  const pp = people().slice(0, 10); $('people').innerHTML = pp.length ? `<h2>People</h2><div class="folk">${pp.map((p, i) => `<button data-who="${i}"><span>${esc(p.name)}</span><i aria-hidden="true">${p.es.slice(0, 9).map(e => `<u class="${e.kind}"></u>`).join('')}</i></button>`).join('')}</div>` : '';
+  drawClosing(es, doc); drawYears();
+};
+/* the invitation to close a year, and what comes of it */
+const drawClosing = (es, doc) => {
+  const now = new Date(), y = now.getMonth() ? now.getFullYear() : now.getFullYear() - 1, due = inWindow(y) && !yearDoc(y)?.done && live().filter(e => Y(e) === y).length > 2; let h = '';
+  if (due) h = `<button class="due" data-ritual="${y}"><span><strong>Close your ${y}</strong><small>Choose five moments, write to your next self, and give the year a name.</small></span>${ic('right')}</button>`;
+  else if (doc?.letter) h = opened(year) ? `<button class="glass wide" data-letter="${year}">${ic('mail')}Read your letter from ${year}</button>` : `<p class="sealed">${ic('mail')}<span>Your letter opens in December ${year + 1}</span></p>`;
+  if (!(due && y === year) && (doc || (year < now.getFullYear() && es.length > 2))) h += `<button class="text" data-ritual="${year}">${doc ? `Change how you closed ${year}` : `Choose what made ${year}`}</button>`;
+  $('closing').innerHTML = h;
+};
+/* every year you have kept, as its own small pile */
+const mini = (es, y) => { const f = five(y), by = MON.map((_, m) => es.filter(e => M(e) === m).sort((a, b) => -byNew(a, b))), k = Math.min(9, 92 / Math.max(1, ...by.map(b => stackOf(b, f))) - 1); return `<div class="mini" aria-hidden="true">${by.map(b => `<i>${b.map(e => `<u class="${e.kind} u${size(e, f)}" style="height:${Math.max(1, k * size(e, f))}px"></u>`).join('')}</i>`).join('')}</div>`; };
+const drawYears = () => {
+  const ys = {}; live().forEach(e => (ys[Y(e)] ??= []).push(e)); const k = Object.keys(ys).map(Number).sort((a, b) => b - a), first = k.at(-1);
+  $('yearsBox').innerHTML = k.length ? `<h2>Your years</h2><div class="years">${k.map(y => `<button data-year="${y}" aria-current="${y === year}">${mini(ys[y], y)}<strong>${y}</strong><small>${esc(yearDoc(y)?.name || '')}</small></button>`).join('')}<button class="ghost" data-year="${first - 1}">${ic('add')}<strong>${first - 1}</strong><small>Add what you remember</small></button></div>` : '';
+};
+$('closing').onclick = e => { const b = e.target.closest('[data-ritual]'); if (b) ritual(+b.dataset.ritual); };
+$('people').onclick = e => { const b = e.target.closest('[data-who]'), p = b && people()[+b.dataset.who]; if (p) { const es = [...p.es].sort((a, b) => -byNew(a, b)); reel([cover('With ' + p.name, es), ...es.map(leaf)]); } };
+document.addEventListener('click', e => { const b = e.target.closest('[data-letter]'); if (b) readLetter(+b.dataset.letter); });
+const drawCard = () => {
+  if (month != null) {
+    const b = live().filter(e => Y(e) === year && M(e) === month && (!only || e.kind === only)).sort((a, b) => -byNew(a, b));
+    $('card').innerHTML = `<h2>${MON[month]}</h2><div class="group">${b.map(e => row(e)).join('')}</div>`;
+  } else {
+    const e = entries.get(picked);
+    $('card').innerHTML = e ? `<button class="card" data-open="${esc(e.id)}"><div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong></div>${e.photos[0] ? img(e.photos[0]) : ic('right')}</button>` : '';
+  }
+  paint($('card'));
+};
+const pick = id => {
+  if (month == null && picked === id) return; const had = month != null; month = null; picked = id;
+  if (had) { $('pile').classList.remove('bymonth'); document.querySelectorAll('.mo.on').forEach(m => m.classList.remove('on')); document.querySelectorAll('.ml').forEach(b => b.setAttribute('aria-pressed', 'false')); }
+  document.querySelectorAll('.st').forEach(s => s.setAttribute('aria-pressed', s.dataset.pick === id)); drawCard();
+};
+$('hero').onclick = e => { const b = e.target.closest('[data-only]'); if (b) { only = only === b.dataset.only ? '' : b.dataset.only; const f = entries.get(picked); if (only && f?.kind !== only) picked = null; drawLook(); } };
+
+/* Slide a finger across the pile and each entry shows as you pass over it. */
+let from = null, slid = false;
+const nearest = (x, y) => {
+  const cols = [...document.querySelectorAll('.mo')], c = cols.find(c => { const r = c.getBoundingClientRect(); return x >= r.left - 2 && x <= r.right + 2; }); if (!c) return null;
+  let best = null, far = 1e9; c.querySelectorAll(only ? '.st.' + only : '.st').forEach(s => { const r = s.getBoundingClientRect(), d = Math.hypot(Math.max(r.left - x, 0, x - r.right), Math.max(r.top - y, 0, y - r.bottom)); if (d < far) { far = d; best = s; } }); return best;
+};
+$('pile').onpointerdown = e => { from = e.target.closest('.st, .pl') && !e.target.closest('.more') ? { x: e.clientX, y: e.clientY } : null; slid = false; };
+$('pile').onpointermove = e => {
+  if (!from) return; if (!slid) { if (Math.abs(e.clientX - from.x) < 7) return; slid = true; $('pile').classList.add('slide-on'); try { $('pile').setPointerCapture(e.pointerId); } catch {} }
+  const s = nearest(e.clientX, e.clientY); if (s) pick(s.dataset.pick);
+};
+$('pile').onpointerup = $('pile').onpointercancel = () => { from = null; $('pile').classList.remove('slide-on'); setTimeout(() => slid = false, 50); };
+$('pile').onclick = e => {
+  if (slid) return; const b = e.target.closest('button');
+  if (b?.dataset.month) { when = `${year}-${pad(+b.dataset.month + 1)}`; compose(); draft(); }
+  else if (b?.dataset.m) { month = month === +b.dataset.m ? null : +b.dataset.m; drawLook(); }
+  else { const s = b || nearest(e.clientX, e.clientY); if (s) pick(s.dataset.pick); }
+};
+
+/* ---------- looking back, one memory at a time ---------- */
+const COLD = [['Last 7 days', 7, 2], ['Last 30 days', 30, 3]];
+const periods = () => {
+  const all = live(), now = new Date(), out = [];
+  for (const [name, d, least] of COLD) { const es = all.filter(e => D(e) && daysAgo(e.date) >= 0 && daysAgo(e.date) < d); if (es.length >= least) out.push({ name, es }); }
+  const seen = {}; all.forEach(e => (seen[e.date.slice(0, 7)] ??= []).push(e));
+  Object.keys(seen).filter(k => +k.slice(0, 4) === year && seen[k].length > 1).sort().reverse().forEach(k => out.push({ name: MON[+k.slice(5) - 1], es: seen[k] }));
+  return out.map(r => { r.es.sort((a, b) => -byNew(a, b)); r.pic = (r.es.find(e => e.star && e.photos[0]) || r.es.find(e => e.photos[0]))?.photos[0]; return r; });
+};
+const heap = (es, n) => `<div class="heap" aria-hidden="true">${es.slice(0, n).map((e, i) => `<i style="--t:${TONE[e.kind][i % 3]};animation-delay:${200 + i * 28}ms"></i>`).join('')}</div>`;
+const page = (cls, body) => ({ html: `<div class="slide say ${cls}">${body}</div>` });
+/* Months later an entry can be asked what became of it. Not in the first two months, nor again within half a year. */
+const askable = e => daysAgo(e.date) >= 60 && !(e.later?.length && daysAgo(e.later.at(-1).at) < 180);
+const question = e => e.kind === 'work' ? 'What did this lead to?' : 'What do you remember most now?';
+const leaf = e => ({ e, html: `<div class="slide ${e.kind}">${e.photos[0] ? img(e.photos[0], title(e)) : ''}<div><small>${dot(e)}${esc(span(e))}</small><strong>${esc(title(e))}</strong>${e.kind === 'sport' && sesSub(e) ? `<p>${esc(sesSub(e))}</p>` : ''}${[e.role, e.org].some(Boolean) ? `<p>${esc([e.role, e.org].filter(Boolean).join(', '))}</p>` : ''}${e.who?.length ? `<p>With ${esc(and(e.who))}</p>` : ''}${e.note || e.later?.length ? `<div class="story" tabindex="0">${e.note ? `<p>${esc(e.note)}</p>` : ''}${(e.later || []).map(l => `<p class="then"><b>${MON[+l.at.slice(5, 7) - 1]} ${l.at.slice(0, 4)}</b>${esc(l.text)}</p>`).join('')}</div>` : ''}<em>${cap(since(e.date))}</em>${e.photos.length > 1 ? `<div class="strip">${e.photos.map((p, i) => `<button data-shot="${esc(p)}" aria-label="Photo ${i + 1}">${img(p)}</button>`).join('')}</div>` : ''}${askable(e) ? `<button class="askb" data-ask>${question(e)}</button>` : ''}</div></div>` });
+const ask = (e, then) => {
+  const d = $('ask'); d.className = e.kind; d.innerHTML = `<div class="chead"><button class="glass rnd" data-x aria-label="Close">${ic('x')}</button><button class="go" id="aKeep">Keep</button></div><p class="soft">${esc(title(e))}, ${since(e.date)}</p><label for="aText" class="big">${question(e)}</label><textarea id="aText" rows="5" maxlength="4000" placeholder="A line is enough"></textarea>`;
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) return d.close(); const t = $('aText').value.trim(); if (!t) return $('aText').focus(); b.disabled = true;
+    const cur = entries.get(e.id); try { await saveEntry({ ...cur, later: [...(cur.later || []), { at: iso(), text: t }] }); } catch { b.disabled = false; return oops(); } d.close(); then(); sync(); };
+  d.showModal(); $('aText').focus();
+};
+const reel = (items, start = 0, other) => {
+  const d = $('show'); let at = -1;
+  d.innerHTML = `<div class="reel" tabindex="0">${items.map(x => x.html).join('')}</div>
+    <div class="ticks" aria-hidden="true">${items.length > 1 && items.length <= 60 ? items.map(() => '<i></i>').join('') : ''}</div>
+    <div class="over t"><button class="rnd" data-x aria-label="Close">${ic('x')}</button><span>${other ? `<button data-other>${other[0]}</button>` : ''}<button class="rnd" data-star aria-label="Highlight">${ic('star')}</button><button data-edit>Edit</button></span></div>
+    <div class="over b"${items.length < 2 ? ' hidden' : ''}><button class="rnd" data-by="-1" aria-label="Previous">${ic('left')}</button><button class="rnd" data-by="1" aria-label="Next">${ic('right')}</button></div>`;
+  const r = d.querySelector('.reel'), q = s => d.querySelector(s), here = () => entries.get(items[at]?.e?.id);
+  const starred = () => { const e = here(); q('[data-star]').hidden = q('[data-edit]').hidden = !e; if (e) q('[data-star]').setAttribute('aria-pressed', e.star); };
+  const settle = () => { const i = Math.round(r.scrollLeft / r.clientWidth); q('[data-by="-1"]').disabled = i < 1; q('[data-by="1"]').disabled = i >= items.length - 1; if (i === at) return; at = i;
+    d.querySelectorAll('.ticks i').forEach((t, k) => t.classList.toggle('on', k <= i)); if (other) q('[data-other]').hidden = i > 0; for (let k = i - 1; k <= i + 2; k++) if (r.children[k] && !r.children[k].dataset.on) { r.children[k].dataset.on = 1; paint(r.children[k]); } r.children[i].classList.add('seen'); starred(); };
+  const move = n => r.scrollTo({ left: (at + n) * r.clientWidth, behavior: matchMedia('(prefers-reduced-motion:reduce)').matches ? 'auto' : 'smooth' });
+  r.onscroll = settle; d.onkeydown = e => { const n = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (n) { e.preventDefault(); move(n); } };
+  d.onclose = () => { d.innerHTML = ''; draw(); };
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; const e = here();
+    if ('x' in b.dataset) d.close(); else if ('other' in b.dataset) other[1](); else if (b.dataset.by) move(+b.dataset.by);
+    else if ('edit' in b.dataset) { d.close(); openEntry(e.id); } else if ('pdf' in b.dataset) { d.close(); $('pdf').click(); }
+    else if (b.dataset.shot) { const i = r.children[at].querySelector('img'); i.src = await photoUrl(b.dataset.shot); }
+    else if ('ask' in b.dataset) ask(e, () => { const n = leaf(entries.get(e.id)); items[at].html = n.html; r.children[at].outerHTML = n.html; r.children[at].dataset.on = 1; r.children[at].classList.add('seen'); paint(r.children[at]); toast('Added to this memory'); });
+    else if (b.dataset.ritual) { d.close(); ritual(+b.dataset.ritual); }
+    else if ('star' in b.dataset) { try { await saveEntry({ ...e, star: !e.star }); } catch { return oops(); } starred(); toast(e.star ? 'No longer a highlight' : 'Added to your highlights'); sync(); } };
+  if (!d.open) d.showModal(); r.scrollLeft = start * r.clientWidth; settle(); r.focus({ preventScroll: true });
+};
+/* Tapping anything opens it to be read, with its neighbours a swipe away. */
+const openMemory = o => { const id = o.dataset.open, box = o.closest('#list, #stars'), ids = box ? [...box.querySelectorAll('[data-open]')].map(b => b.dataset.open) : live().filter(e => Y(e) === Y(entries.get(id))).sort((a, b) => -byNew(a, b)).map(e => e.id), xs = ids.map(i => entries.get(i)).filter(Boolean); reel(xs.map(leaf), Math.max(0, xs.findIndex(e => e.id === id))); };
+const cover = (name, es, sub = '') => page('cover', `${heap(es, 70)}<div><strong>${esc(name)}</strong>${sub ? `<p>${esc(sub)}</p>` : ''}</div>`);
+const list5 = es => `<ul>${es.map(e => `<li>${dot(e)}<span>${esc(title(e))}</span></li>`).join('')}</ul>`;
+const recap = r => reel([cover(r.name, r.es), ...r.es.map(leaf)]);
+$('recaps').onclick = e => { const b = e.target.closest('[data-recap]'); if (b) recap(periods()[+b.dataset.recap]); };
+/* The year as a story: its name, the moments that mattered, and how you closed it. */
+const story = few => {
+  const y = year, doc = yearDoc(y), f = five(y), es = live().filter(e => Y(e) === y).sort((a, b) => -byNew(a, b)), st = es.filter(e => e.star || f.has(e.id)), short = st.length > 2 && st.length < es.length;
+  if (few === undefined) few = short; const items = [cover(doc?.name || 'Your ' + y, es, doc?.name ? String(y) : ''), ...(few && short ? st : es).map(leaf)], ff = fiveOf(y);
+  if (ff.length) items.push(page('', `<div><p>What made ${y}</p><strong>${esc(doc.name || 'Your ' + y)}</strong>${list5(ff)}</div>`));
+  items.push(page('cover', `${heap(es, 70)}<div><strong>All of this was ${y}.</strong>${doc?.letter && !opened(y) ? `<p>Your letter opens in December ${y + 1}.</p>` : ''}${inWindow(y) && !doc?.done ? `<button class="go" data-ritual="${y}">Close the year</button>` : '<button class="go" data-pdf>Save it as a PDF</button>'}</div>`));
+  reel(items, 0, short ? [few ? 'Show everything' : 'Highlights only', () => story(!few)] : null);
+};
+const readLetter = async y => { const doc = yearDoc(y); if (!doc?.letter) return; reel([page('letter', `<div><small>${y}, to ${y + 1}</small><div class="story" tabindex="0"><p>${esc(doc.letter)}</p></div></div>`), ...(fiveOf(y).length ? [page('', `<div><p>What made ${y}</p><strong>${esc(doc.name || 'Your ' + y)}</strong>${list5(fiveOf(y))}</div>`), ...fiveOf(y).map(leaf)] : [])]); if (!doc.read && opened(y)) { try { await saveYear(y, { read: true }); sync(); } catch {} } };
+
+/* ---------- closing the year ---------- */
+const ritual = y => {
+  const d = $('ritual'), es = live().filter(e => Y(e) === y).sort((a, b) => (b.star - a.star) || -byNew(a, b)), prev = yearDoc(y - 1), doc = yearDoc(y); let chosen5 = [...five(y)], name = doc?.name || '', letter = doc?.letter || '', open = !letter || inWindow(y) || opened(y), at = 0, dirty = false;
+  const steps = [...(prev?.letter && opened(y - 1) ? ['last'] : []), 'five', 'letter', 'name'];
+  const read = () => { if ($('rLetter') && $('rLetter').value !== letter) { letter = $('rLetter').value; dirty = true; } const nm = $('rName')?.value.replace(/\s+/g, ' ').trim(); if (nm != null && nm !== name) { name = nm; dirty = true; } };
+  const stash = async done => { read(); if (!dirty && !done) return true; dirty = false; try { await saveYear(y, { five: chosen5, name, letter: letter.trim(), ...(done ? { done: true } : {}) }); sync(); return true; } catch { dirty = true; oops(); return false; } };
+  const show = () => {
+    const s = steps[at], end = at === steps.length - 1;
+    d.innerHTML = `<div class="chead"><button class="glass rnd" data-${at ? 'back' : 'x'} aria-label="${at ? 'Back' : 'Close'}">${ic(at ? 'left' : 'x')}</button><span class="steps" aria-label="Step ${at + 1} of ${steps.length}">${steps.map((_, i) => `<i class="${i <= at ? 'on' : ''}"></i>`).join('')}</span><button class="go" data-next>${end ? 'Finish' : 'Next'}</button></div>` + ({
+      last: () => `<p class="big">Last December, you wrote this</p><div class="oldletter">${esc(prev.letter)}</div>${fiveOf(y - 1).length ? `<h2>What made ${y - 1}</h2><div class="say5">${list5(fiveOf(y - 1))}</div>` : ''}`,
+      five: () => `<p class="big">Which five made your ${y}?</p><p class="soft" id="rCount"></p><div class="choose">${es.map(e => `<button class="${e.kind}" data-five="${esc(e.id)}" aria-pressed="${chosen5.includes(e.id)}">${e.photos[0] ? img(e.photos[0]) : '<i></i>'}<span><strong>${esc(title(e))}</strong><small>${shortDate(e.date)}${e.star ? '\u00a0★' : ''}</small></span><b>${ic('tick')}</b></button>`).join('')}</div>`,
+      letter: () => `<label class="big" for="rLetter">Write to yourself, a year from now</label><p class="soft">What are you glad about? What do you hope is true by then? It stays closed until December ${y + 1}.</p>${open ? `<textarea id="rLetter" rows="12" maxlength="20000" placeholder="Dear me,">${esc(letter)}</textarea>` : `<p class="sealed">${ic('mail')}<span>Sealed until December ${y + 1}</span></p><button class="text" data-unseal>Open it early</button>`}`,
+      name: () => `<label class="big" for="rName">Give ${y} a name</label><p class="soft">It takes the place of “Your ${y}” above the pile.</p><textarea id="rName" rows="3" maxlength="120" placeholder="The year I…">${esc(name)}</textarea>`
+    })[s](); d.scrollTop = 0; count(); paint(d);
+  };
+  const count = () => { if ($('rCount')) $('rCount').textContent = chosen5.length ? `${chosen5.length} of 5 chosen` : 'Not the most impressive ones. The ones you’d miss.'; };
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return;
+    if ('x' in b.dataset) d.close(); else if ('back' in b.dataset) { if (await stash()) { at--; show(); } }
+    else if ('unseal' in b.dataset) { open = true; show(); }
+    else if (b.dataset.five) { const id = b.dataset.five, i = chosen5.indexOf(id); if (i >= 0) chosen5.splice(i, 1); else if (chosen5.length < 5) chosen5.push(id); else return toast('Five are chosen. Tap one to let it go first.'); dirty = true; b.setAttribute('aria-pressed', i < 0); count(); }
+    else if ('next' in b.dataset) { const end = at === steps.length - 1; b.disabled = true; const ok = await stash(end); b.disabled = false; if (!ok) return; if (!end) { at++; show(); } else { d.close(); year = y; fall = true; go('look'); draw(); if (live().some(e => Y(e) === y)) story(); } } };
+  d.onclose = () => { stash().then(() => { d.innerHTML = ''; if (tab === 'look' && !$('show').open) draw(); }); }; d.keep = stash; show(); d.showModal();
+};
+$('replay').onclick = () => story();
+/* For the days when it feels as if nothing gets done. */
+let turn = 0;
+$('remind').onclick = () => { const xs = live().filter(e => e.id), old = xs.filter(e => daysAgo(e.date) > 6), pool = old.length >= 3 ? old : xs, pickd = draws(pool, iso() + 'r' + turn++, 5); reel(pickd.map(leaf)); };
+$('yearsBox').onclick = e => { const b = e.target.closest('[data-year]'); if (b) { year = +b.dataset.year; fall = true; month = picked = null; draw(); $('main').scrollTop = 0; } };
+
+/* ---------- one entry ---------- */
+const TYPES = ['Seminar or conference attended', 'Talk or paper presented', 'Course or training', 'Programme organised', 'Committee work', 'Society membership', 'Publication', 'Resource person', 'Other'];
+const LEVELS = ['College', 'University', 'State', 'Regional', 'National', 'International'];
+const opts = (xs, v) => ['', ...xs, ...(v && !xs.includes(v) ? [v] : [])].map(x => `<option value="${esc(x)}"${x === v ? ' selected' : ''}>${esc(x || 'Choose')}</option>`).join('');
+const openEntry = id => {
+  const e = entries.get(id); if (!e) return; if (e.kind === 'sport') return openSession(e); const d = $('entry'); let ph = [...e.photos], k = e.kind;
+  d.innerHTML = `<form><div class="bar" style="margin-bottom:-8px"><button type="button" data-x>Cancel</button><b>Entry</b><button>Save</button></div>
+  <label for="eText" class="hide">What happened</label><textarea id="eText" rows="2" maxlength="2000" placeholder="What happened">${esc(e.text)}</textarea>
+  <div class="seg" role="group" aria-label="Section"><button type="button" data-k="life">Life</button><button type="button" data-k="work">Work</button></div>
+  <div class="thumbs" id="ePh"></div><label class="addp" for="ePics">${ic('photo')}<span id="ePicText"></span></label><input type="file" id="ePics" accept="image/*" multiple class="hide">
+  <div class="cells"><label for="eDate">Date<input type="date" id="eDate" required value="${e.date.length === 7 ? e.date + '-01' : e.date}"></label><label for="eEnd">Until<input type="date" id="eEnd" value="${e.end.length === 10 ? e.end : ''}"></label><label for="eMonth">Month only<input type="checkbox" id="eMonth"${e.date.length === 7 ? ' checked' : ''}></label></div>
+  <div class="cells"><label for="eStar">Highlight of the year<input type="checkbox" id="eStar"${e.star ? ' checked' : ''}></label><label for="eCas" id="casTick">Counts for CAS<input type="checkbox" id="eCas"${e.cas ? ' checked' : ''}></label></div>
+  <div class="cells" id="casBox"><label for="eType">Type<select id="eType">${opts(TYPES, e.type)}</select></label><label for="eRole">Your role<input id="eRole" maxlength="200" placeholder="Speaker, member…" value="${esc(e.role)}"></label><label for="eOrg">Organiser<input id="eOrg" maxlength="200" placeholder="Name or place" value="${esc(e.org)}"></label><label for="eLevel">Level<select id="eLevel">${opts(LEVELS, e.level)}</select></label></div>
+  <div class="cells"><label for="eWho">People<input id="eWho" maxlength="300" autocapitalize="words" list="names" placeholder="Who was part of it?" value="${esc((e.who || []).join(', '))}"></label></div>
+  <label for="eNote" class="hide">More to remember</label><textarea id="eNote" rows="3" maxlength="10000" placeholder="Why it mattered">${esc(e.note)}</textarea>
+  ${(e.later || []).map((l, i) => `<label for="eL${i}" class="laterl">Looking back, ${fullDate(l.at)}<textarea id="eL${i}" data-l="${i}" rows="2" maxlength="4000">${esc(l.text)}</textarea></label>`).join('')}
+  <button type="button" id="eDel">Delete entry</button></form>`;
+  const shape = () => { d.querySelectorAll('[data-k]').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === k)); $('casTick').style.display = k === 'work' ? '' : 'none'; const c = k === 'work' && $('eCas').checked; $('casBox').hidden = !c; $('ePicText').textContent = c && !ph.length ? 'Photograph the certificate' : 'Add photos'; $('ePh').innerHTML = thumbs(ph); paint($('ePh')); };
+  shape(); $('eCas').onchange = shape;
+  $('ePics').onchange = async () => { const f = [...$('ePics').files]; $('ePics').value = ''; ph.push(...await addPhotos(f)); shape(); };
+  d.onclick = async ev => {
+    const b = ev.target; if ('x' in b.dataset) d.close(); else if (b.dataset.k) { k = b.dataset.k; shape(); } else if (b.dataset.rm != null) { ph.splice(+b.dataset.rm, 1); shape(); }
+    else if (b.id === 'eDel') { try { await saveEntry({ ...e, deleted: true }); } catch { return oops(); } d.close(); draw(); sync(); toast('Deleted', ['Undo', async () => { try { await saveEntry({ ...entries.get(id), deleted: false }); } catch { return oops(); } draw(); sync(); }]); }
+  };
+  d.querySelector('form').onsubmit = async ev => {
+    ev.preventDefault(); const dt = $('eDate').value, only = $('eMonth').checked; let end = $('eEnd').value;
+    if (!isDate(dt)) return; if (end && (only || end <= dt)) { if (end < dt && !only) return toast('The end date is before the start'); end = ''; }
+    try { await saveEntry({ ...entries.get(id), kind: k, text: $('eText').value.trim(), date: only ? dt.slice(0, 7) : dt, end, star: $('eStar').checked, cas: k === 'work' && $('eCas').checked, type: $('eType').value, role: $('eRole').value.trim(), org: $('eOrg').value.trim(), level: $('eLevel').value, note: $('eNote').value.trim(), photos: ph, who: names($('eWho').value), later: (e.later || []).map((l, i) => ({ at: l.at, text: $('eL' + i).value.trim() })).filter(l => l.text) }); } catch { return oops(); }
+    d.close(); draw(); sync();
+  };
+  d.showModal(); d.scrollTop = 0;
+};
+
+/* ---------- Activity ---------- */
+const S = { sport: 'run' }; let sMore = false;
+const times = n => `${n} ${n === 1 ? 'time' : 'times'}`, sum = (xs, k) => xs.reduce((t, e) => t + (e[k] || 0), 0);
+const split = ss => Object.keys(ACT).map(k => [k, ss.filter(e => e.sport === k)]).filter(x => x[1].length).sort((a, b) => sum(b[1], 'mins') - sum(a[1], 'mins'));
+const choose = on => Object.entries({ ...ACT, walk: 'Walk/hike' }).map(([k, t]) => `<button type="button" data-act="${k}" aria-pressed="${k === on}">${t}</button>`).join('');
+const box = (id, v, unit, label, dec) => `<label for="${id}"><input id="${id}" inputmode="${dec ? 'decimal' : 'numeric'}" autocomplete="off" aria-label="${label}" placeholder="0" maxlength="${dec ? 6 : 3}" value="${v || ''}"><small>${unit}</small></label>`;
+/* The same boxes serve the quick log and the edit sheet; p keeps their ids apart. */
+const fields = (p, o) => `<div class="nums"><div class="num"><span>Duration</span><div>${box(p + 'h', Math.floor((o.mins || 0) / 60), 'h', 'Hours')}${box(p + 'm', Math.round((o.mins || 0) % 60), 'min', 'Minutes')}</div></div>${FAR[o.sport] ? `<div class="num far"><span>Distance</span><div>${box(p + 'km', o.km, 'km', 'Kilometres', true)}</div></div>` : ''}</div>`;
+const readFields = p => ({ mins: num($(p + 'h').value, 99) * 60 + num($(p + 'm').value, 999), km: num($(p + 'km')?.value, 1000) });
+const drawLog = () => {
+  const lastOne = sessions().filter(e => e.sport === S.sport).sort(byNew)[0];
+  $('sType').innerHTML = choose(S.sport); $('nums').innerHTML = fields('l', lastOne || { sport: S.sport });
+  $('sHint').textContent = lastOne && (lastOne.mins || lastOne.km) ? 'Filled in from last time' : '';
+};
+$('log').onclick = e => { const b = e.target.closest('[data-act]'); if (b) { S.sport = b.dataset.act; drawLog(); } };
+$('log').oninput = () => { $('sHint').textContent = ''; };
+document.addEventListener('focusin', e => { if (e.target.closest('.num')) e.target.select(); });
+let logging = false;
+$('log').onsubmit = async ev => {
+  ev.preventDefault(); if (logging) return; const o = readFields('l'); if (!o.mins) { toast('Add how long it took'); $('lm').focus(); return; }
+  logging = true; const e = clean({ ...o, sport: S.sport, id: newId(), kind: 'sport', date: when || iso(), made: Date.now() });
+  try { await saveEntry(e); } catch { logging = false; return oops(); }
+  logging = false; document.activeElement?.blur(); when = ''; kind = 'life'; chosen = false; draft(); $('compose').close(); year = Y(e); if (tab === 'sport') draw(); else go('sport');
+  toast(mins(e.mins) + ' kept', ['Add details', () => openSession(entries.get(e.id))], ['Undo', async () => { try { await saveEntry({ ...entries.get(e.id), deleted: true }); } catch { return oops(); } draw(); sync(); }]);
+  navigator.storage?.persist?.().catch(() => {}); sync();
+};
+/* how long, how far and how often for each activity */
+const trio = ss => split(ss).map(([k, xs]) => `<div><small><i class="dot a-${k}"></i>${ACT[k].replace(' or ', '/')}</small><b>${mins(sum(xs, 'mins')).replace(' min', ' m')}</b><span>${sum(xs, 'km') ? big(sum(xs, 'km')) + ' km' : times(xs.length)}</span></div>`).join('');
+const drawSport = () => {
+  const ss = sessions().filter(e => Y(e) === year).sort(byNew), show = sMore ? ss : ss.slice(0, 15);
+  if (!ss.length) { $('sYear').innerHTML = `<p class="start">Nothing in ${year} yet</p><p class="soft">Tap the plus button after your next run, game or walk.</p>`; return; }
+  let list = '', was = ''; for (const e of show) { const k = MON[M(e)]; if (k !== was) list += (was ? '</div>' : '') + `<h2>${was = k}<span>${mins(sum(ss.filter(x => M(x) === M(e)), 'mins'))}</span></h2><div class="group">`; list += row(e); }
+  $('sYear').innerHTML = `<p class="tsum">${mins(sum(ss, 'mins'))} <span>active in ${year}</span></p><div class="share" aria-hidden="true">${split(ss).map(([k, xs]) => `<u class="${k}" style="flex:${sum(xs, 'mins') || .1}"></u>`).join('')}</div><div class="trio">${trio(ss)}</div>${list}</div>${show.length < ss.length ? `<button class="text" id="sAll" style="width:100%;margin-top:8px">Show earlier</button>` : ''}`;
+  paint($('sYear'));
+};
+$('sYear').onclick = e => { if (e.target.closest('#sAll')) { sMore = true; drawSport(); } };
+const openSession = e => {
+  const id = e.id, d = $('entry'), o = { ...e }; let ph = [...e.photos];
+  d.innerHTML = `<form autocomplete="off"><div class="bar" style="margin-bottom:-8px"><button type="button" data-x>Cancel</button><b>Activity</b><button>Save</button></div>
+  <div class="seg" id="xType" role="group" aria-label="Activity"></div><div id="xNums" class="xn"></div>
+  <div class="cells"><label for="xDate">Date<input type="date" id="xDate" required max="${iso()}" value="${e.date}"></label><label for="xStar">Show in Look back<input type="checkbox" id="xStar"${e.star ? ' checked' : ''}></label></div>
+  <label for="xText" class="hide">Name</label><input id="xText" maxlength="200" style="border-radius:16px;min-height:50px;padding:0 16px" placeholder="Name it, such as a race or a trail" value="${esc(e.text)}">
+  <label for="xNote" class="hide">Notes</label><textarea id="xNote" rows="3" maxlength="10000" placeholder="How it went" style="border-radius:16px;padding:14px 16px">${esc(e.note)}</textarea>
+  <div class="thumbs" id="xPh"></div><label class="addp" for="xPics">${ic('photo')}Add photos</label><input type="file" id="xPics" accept="image/*" multiple class="hide">
+  <button type="button" id="xDel" class="text bad">Delete</button></form>`;
+  const shape = () => { $('xType').innerHTML = choose(o.sport); $('xNums').innerHTML = fields('x', o); };
+  const pics = () => { $('xPh').innerHTML = thumbs(ph); paint($('xPh')); }; shape(); pics();
+  $('xPics').onchange = async () => { const f = [...$('xPics').files]; $('xPics').value = ''; ph.push(...await addPhotos(f)); pics(); };
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return;
+    if ('x' in b.dataset) d.close(); else if (b.dataset.act) { const v = readFields('x'); o.mins = v.mins; if ($('xkm')) o.km = v.km; o.sport = b.dataset.act; shape(); } else if (b.dataset.rm != null) { ph.splice(+b.dataset.rm, 1); pics(); }
+    else if (b.id === 'xDel') { const mark = async del => { try { await saveEntry({ ...entries.get(id), deleted: del }); } catch { return oops(); } draw(); sync(); }; d.close(); await mark(true); toast('Deleted', ['Undo', () => mark(false)]); } };
+  d.querySelector('form').onsubmit = async ev => {
+    ev.preventDefault(); const v = readFields('x'), dt = $('xDate').value; if (!v.mins) return toast('Add how long it took'); if (dt.length !== 10 || !isDate(dt)) return;
+    const cur = entries.get(id), next = clean({ ...cur, ...v, sport: o.sport, date: dt, star: $('xStar').checked, text: $('xText').value.trim(), note: $('xNote').value.trim(), photos: ph }); if (cur.sha) next.sha = cur.sha;
+    try { await saveEntry(next); } catch { return oops(); } d.close(); draw(); sync();
+  };
+  d.showModal(); d.scrollTop = 0;
+};
+
+/* ---------- automatic backup to a private GitHub repository ---------- */
+class Stop extends Error {}
+let state = '', busy = false, again = false, retry;
+const api = async (path, o = {}, c = conf) => {
+  let r; try { r = await fetch(`https://api.github.com/repos/${c.owner}/${c.repo}${path}`, { cache: 'no-store', ...o, headers: { Authorization: 'Bearer ' + c.key, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' } }); }
+  catch { throw new Stop('offline'); }
+  const x = r.headers.get('github-authentication-token-expiration'); if (x) c.ends = x.slice(0, 10);
+  if (r.status === 401) throw new Stop('key');
+  if (r.status === 429 || r.status === 403) { const m = (await r.clone().json().catch(() => ({}))).message || ''; throw new Stop(r.status === 429 || /rate limit|abuse|too quickly/i.test(m) ? 'slow' : 'rights'); }
+  if (r.status >= 500) throw new Stop('later');
+  return r;
+};
+const b64 = blob => new Promise((ok, no) => { const f = new FileReader(); f.onload = () => ok(f.result.slice(f.result.indexOf(',') + 1)); f.onerror = no; f.readAsDataURL(blob); });
+const unb64 = s => Uint8Array.from(atob(s.replace(/\s/g, '')), c => c.charCodeAt(0));
+const send = async (path, blob, sha, msg, c = conf) => {
+  const content = await b64(blob);
+  for (let i = 0; i < 3; i++) {
+    const r = await api('/contents/' + path, { method: 'PUT', body: JSON.stringify({ message: msg, content, ...(sha ? { sha } : {}) }) }, c);
+    if (r.ok) return (await r.json()).content.sha;
+    if (r.status === 404) throw new Stop('gone');
+    const g = await api('/contents/' + path, {}, c); sha = g.ok ? (await g.json()).sha : undefined; // the copy there has moved on: replace it, history keeps the old one
+  }
+  throw new Stop('later');
+};
+const pending = () => [...entries.values()].filter(e => e.dirty).length;
+const sync = async () => {
+  drawStatus(); if (!conf) return; if (busy) { again = true; return; }
+  busy = true; clearTimeout(retry); state = 'busy'; drawStatus();
+  try {
+    do {
+      again = false;
+      const used = new Set([...entries.values()].flatMap(e => e.photos));
+      for (const id of await run('photos', 'readonly', o => o.getAllKeys())) {
+        if (!used.has(id)) continue; const p = await get('photos', id); if (!p || p.sent) continue;
+        await send(`photos/${id}.jpg`, new Blob([p.data]), null, 'Add photo'); p.sent = true; await put('photos', p);
+      }
+      for (const e of [...entries.values()].filter(e => e.dirty)) {
+        const at = e.updated, body = clean(e), sha = await send(`entries/${e.id}.json`, new Blob([JSON.stringify(body, null, 2)]), e.sha, e.deleted ? 'Delete entry' : 'Keep entry');
+        const cur = entries.get(e.id); cur.sha = sha; if (cur.updated === at) cur.dirty = false; else again = true; await put('entries', cur); drawStatus();
+      }
+    } while (again);
+    state = ''; last = Date.now(); await put('meta', last, 'last'); await put('meta', conf, 'conf');
+  } catch (x) { state = x instanceof Stop ? x.message : 'later'; if (['slow', 'later', 'offline'].includes(state)) retry = setTimeout(sync, 90000); }
+  busy = false; drawStatus();
+};
+const WHY = { offline: 'You’re offline. Backup continues when you’re connected.', key: 'GitHub no longer accepts the access key. It may have expired. Paste a new one below.', rights: 'The access key can’t write to this repository. It needs “Contents: Read and write”.', gone: 'The repository can’t be found with this key. Check both names, and that the key includes this repository.', slow: 'GitHub asked for a short pause. Backup will continue by itself while the app is open.', later: 'GitHub didn’t respond. Backup will be tried again.', public: 'That repository is public, so anyone could read your journal. Make it private in its GitHub settings, then connect again.' };
+const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' h ago' : 'on ' + shortDate(iso(new Date(t))); };
+const statusText = () => { const n = pending(); return !conf ? (kept().length ? 'Not backed up' : 'Set up backup') : ['key', 'rights', 'gone'].includes(state) ? 'Backup stopped' : state === 'busy' ? 'Backing up…' : n ? `${n} waiting` : state ? 'Backup waiting' : last ? 'Backed up' : 'Backup ready'; };
+const drawStatus = () => { const bad = (!conf && kept().length > 0) || ['key', 'rights', 'gone'].includes(state), t = statusText(), calm = t === 'Backed up' || t === 'Set up backup'; $('status').innerHTML = ic('cloud') + (calm ? `<span class="hide">${t}</span>` : esc(t)); $('status').className = 'glass' + (bad ? ' bad' : '') + (calm ? ' rnd' : ''); if ($('backup').open && $('bState')) $('bState').textContent = stateLine(); };
+const stateLine = () => WHY[state] || (!conf ? 'Your entries exist only on this phone. Connect a private GitHub repository and every entry is copied there as you save it.' : state === 'busy' ? 'Backing up now…' : last ? `Everything was backed up ${ago(last)}.` : 'Connected.');
+
+/* Brings back anything newer from GitHub. Also what restores a new phone. */
+const pull = async (c, tell) => {
+  const t = await api('/git/trees/HEAD?recursive=1', {}, c); if (t.status === 404 || t.status === 409) return 0; if (!t.ok) throw new Stop('later');
+  const j = await t.json(); if (j.truncated) throw new Stop('later');
+  const files = j.tree.filter(f => /^(entries\/[\w-]+\.json|photos\/[\w-]+\.jpg)$/.test(f.path)), have = new Set(await run('photos', 'readonly', o => o.getAllKeys()));
+  const need = files.filter(f => f.path[0] === 'p' ? !have.has(f.path.slice(7, -4)) : entries.get(f.path.slice(8, -5))?.sha !== f.sha); let done = 0, n = 0;
+  const one = async f => {
+    const r = await api('/git/blobs/' + f.sha, {}, c); if (!r.ok) throw new Stop('later'); const bytes = unb64((await r.json()).content);
+    if (f.path[0] === 'p') await put('photos', { id: f.path.slice(7, -4), data: bytes.buffer, sent: true });
+    else { let e; try { e = clean(JSON.parse(new TextDecoder().decode(bytes))); } catch {} if (e && e.id === f.path.slice(8, -5)) { const mine = entries.get(e.id);
+      if (!mine || e.updated > mine.updated) { e.sha = f.sha; e.dirty = false; await put('entries', e); entries.set(e.id, e); if (!mine) n++; } else { mine.sha = f.sha; if (mine.updated === e.updated) mine.dirty = false; await put('entries', mine); } } }
+    tell(`Restoring ${++done} of ${need.length}…`);
+  };
+  const q = [...need]; await Promise.all([1, 2, 3, 4].map(async () => { while (q.length) await one(q.shift()); }));
+  return n;
+};
+const standalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const openBackup = () => {
+  const d = $('backup'), gone = [...entries.values()].filter(e => e.deleted && e.kind !== 'year').sort((a, b) => b.updated - a.updated).slice(0, 50);
+  const soon = conf?.ends && (Date.parse(conf.ends) - Date.now()) / 864e5;
+  d.innerHTML = `<div class="bar"><span></span><b>Backup</b><button data-x>Close</button></div><div class="state">${ic('cloud')}<p id="bState">${esc(stateLine())}</p></div>
+  ${soon && soon < 21 ? `<p class="bad small" style="margin:0 2px 14px">Your access key ends on ${esc(fullDate(conf.ends))}. Make a new one on GitHub and paste it below.</p>` : ''}
+  ${!standalone() && /iPhone|iPad/.test(navigator.userAgent) ? '<p class="bad small" style="margin:0 2px 14px">First add Kept to your Home Screen and open it from there. Entries made in Safari don’t carry over.</p>' : ''}
+  <form id="conn" autocomplete="off"><div class="cells"><label for="owner">Username<input id="owner" required autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="GitHub username" value="${esc(conf?.owner)}"></label>
+  <label for="repo">Repository<input id="repo" required autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(conf?.repo || 'kept-journal')}"></label>
+  <label for="gkey">Access key<input id="gkey" type="password" autocomplete="off" placeholder="${conf ? 'Saved on this phone' : 'Paste it here'}"${conf ? '' : ' required'}></label></div>
+  <button class="go" id="cGo">${conf ? 'Check and back up now' : 'Connect'}</button></form>
+  <p class="note" style="margin-top:10px">If the repository already holds a journal, it’s restored to this phone.</p>
+  <h2>A copy in Files</h2><p class="note">One file with everything, photos included.</p><div class="acts"><button id="mk">Save a copy</button><label for="rd" class="up">Restore a copy</label><input type="file" id="rd" class="hide"></div>
+  ${gone.length ? `<h2>Deleted</h2><p class="note" style="margin-bottom:10px">Tap to bring one back. Deleted entries also stay in your backup.</p><div class="cells">${gone.map(e => row(e, true).replace('data-open', 'data-back')).join('')}</div>` : ''}`;
+  d.onclick = async ev => { const b = ev.target.closest('button'); if (!b) return; if ('x' in b.dataset) d.close(); else if (b.dataset.back) { try { await saveEntry({ ...entries.get(b.dataset.back), deleted: false }); } catch { return oops(); } b.remove(); draw(); sync(); toast('Brought back'); } };
+  $('conn').onsubmit = async ev => {
+    ev.preventDefault(); if (busy) return toast('A backup is running. Try again in a moment.');
+    const c = { owner: $('owner').value.trim(), repo: $('repo').value.trim(), key: $('gkey').value.trim() || conf?.key }, tell = s => { if ($('bState')) $('bState').textContent = s; };
+    if (!/^[\w-]+$/.test(c.owner) || !/^[\w.-]+$/.test(c.repo)) return tell('Enter only the username and the repository name, without the web address.');
+    busy = true; $('cGo').disabled = true; tell('Checking…'); let n = 0;
+    try {
+      const r = await api('', {}, c); if (!r.ok) throw new Stop('gone'); if (!(await r.json()).private) throw new Stop('public');
+      await send('journal.json', new Blob([JSON.stringify({ app: 'Kept', about: 'Each file in entries is one entry. Pictures are in photos.', connected: iso() }, null, 2)]), null, 'Connect Kept', c);
+      if (conf && (conf.owner !== c.owner || conf.repo !== c.repo)) { for (const e of entries.values()) { e.dirty = true; delete e.sha; await put('entries', e); } for (const id of await run('photos', 'readonly', o => o.getAllKeys())) { const p = await get('photos', id); p.sent = false; await put('photos', p); } }
+      n = await pull(c, tell); conf = c; await put('meta', conf, 'conf'); state = '';
+    } catch (x) { busy = false; $('cGo').disabled = false; draw(); return tell(WHY[x instanceof Stop ? x.message : 'later']); }
+    busy = false; if (n && kept().length) year = Math.max(...kept().map(Y)); draw(); await sync(); if (d.open) { d.close(); openBackup(); } if (n) toast(`${n} ${n === 1 ? 'entry' : 'entries'} restored`);
+  };
+  $('mk').onclick = async () => {
+    $('mk').disabled = true; const parts = ['{"kept":1}\n']; // one record per line, so a large journal never has to fit in one string
+    for (const e of entries.values()) parts.push(JSON.stringify({ e: clean(e) }) + '\n');
+    for (const id of await run('photos', 'readonly', o => o.getAllKeys())) { const p = await get('photos', id); parts.push(new Blob([JSON.stringify({ p: id, d: await b64(new Blob([p.data])) }) + '\n'])); }
+    $('mk').disabled = false; offer(new File(parts, `kept-${iso()}.txt`, { type: 'text/plain' }), 'Your copy is ready', 'Choose “Save to Files” and pick iCloud Drive.');
+  };
+  $('rd').onchange = async () => {
+    const f = $('rd').files[0]; if (!f) return; let n = 0, first = true;
+    const line = async s => {
+      if (!s) return; const o = JSON.parse(s); if (first) { first = false; if (!o.kept) throw 0; return; }
+      if (o.e) { const e = clean(o.e), mine = e && entries.get(e.id); if (e && (!mine || e.updated > mine.updated)) { e.dirty = true; if (mine?.sha) e.sha = mine.sha; await put('entries', e); entries.set(e.id, e); n++; } }
+      else if (okId(o.p) && !await get('photos', o.p)) await put('photos', { id: o.p, data: unb64(o.d).buffer, sent: false });
+    };
+    try { const rd = f.stream().getReader(), td = new TextDecoder(); let buf = '';
+      for (;;) { const { done, value } = await rd.read(); buf += done ? td.decode() : td.decode(value, { stream: true }); let i, from = 0; while ((i = buf.indexOf('\n', from)) >= 0) { await line(buf.slice(from, i)); from = i + 1; } buf = buf.slice(from); if (done) break; }
+      await line(buf); d.close(); draw(); sync(); toast(n ? `${n} ${n === 1 ? 'entry' : 'entries'} restored` : 'Everything in that copy is already here');
+    } catch { draw(); toast(first || !n ? 'That isn’t a Kept copy' : `The file is damaged. ${n} entries were restored.`); }
+  };
+  if (!d.open) d.showModal(); d.scrollTop = 0;
+};
+$('status').onclick = openBackup;
+
+/* ---------- handing over files ---------- */
+const offer = (file, head, how) => {
+  const d = $('ready'); d.innerHTML = `<h1>${esc(head)}</h1><p class="soft">${esc(how)}</p><div class="acts"><button class="go" id="shr">Save or share</button><button id="shx">Close</button></div>`;
+  $('shx').onclick = () => d.close();
+  $('shr').onclick = async () => {
+    if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); d.close(); } catch (x) { if (x.name !== 'AbortError') toast('Sharing didn’t work. Try again.'); } }
+    else { const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click(); d.close(); }
+  };
+  d.showModal();
+};
+
+/* PDF pages are drawn as pictures, so names in any script come out right. */
+class Pdf {
+  constructor() { this.pages = []; this.W = 1240; this.H = 1754; this.m = 110; }
+  async page() { await this.flush(); this.c = document.createElement('canvas'); this.c.width = this.W; this.c.height = this.H; this.x = this.c.getContext('2d'); this.x.fillStyle = '#fff'; this.x.fillRect(0, 0, this.W, this.H); this.y = this.m; }
+  async flush() { if (this.c) { this.pages.push(await jpeg(this.c, .9)); this.c.width = 0; this.c = null; } }
+  async need(h) { if (!this.c || this.y + h > this.H - this.m) await this.page(); }
+  async text(s, size, o = {}) {
+    const { weight = 400, color = '#17171A', left = 0, gap = 0 } = o, w = this.W - 2 * this.m - left, set = () => { this.x.font = `${weight} ${size}px Inter, sans-serif`; this.x.fillStyle = color; this.x.textBaseline = 'top'; };
+    await this.need(size * 1.4); set(); const lines = [];
+    for (const para of String(s).split('\n')) { let l = ''; for (let word of para.split(' ')) { while (this.x.measureText(word).width > w) { let n = word.length; while (n > 1 && this.x.measureText(word.slice(0, n)).width > w) n--; if (l) { lines.push(l); l = ''; } lines.push(word.slice(0, n)); word = word.slice(n); } const t = l ? l + ' ' + word : word; if (this.x.measureText(t).width > w && l) { lines.push(l); l = word; } else l = t; } lines.push(l); }
+    for (const l of lines) { await this.need(size * 1.4); set(); this.x.fillText(l, this.m + left, this.y); this.y += size * 1.4; } this.y += gap;
+  }
+  async image(id, maxW, maxH, left = 0) {
+    const u = await photoUrl(id); if (!u) return; const i = new Image(); i.src = u; try { await i.decode(); } catch { return; }
+    const k = Math.min(maxW / i.naturalWidth, maxH / i.naturalHeight, 1.5), w = i.naturalWidth * k, h = i.naturalHeight * k; await this.need(h + 10);
+    this.x.drawImage(i, this.m + left, this.y, w, h); this.y += h + 26;
+  }
+  async file(name) {
+    await this.flush(); const en = new TextEncoder(), out = [], off = []; let at = 0;
+    const w = v => { const b = typeof v === 'string' ? en.encode(v) : v; out.push(b); at += b.length; }, obj = (n, ...v) => { off[n] = at; w(n + ' 0 obj\n'); v.forEach(w); w('\nendobj\n'); }, N = this.pages.length;
+    w('%PDF-1.4\n'); obj(1, '<</Type/Catalog/Pages 2 0 R>>'); obj(2, `<</Type/Pages/Count ${N}/Kids[${this.pages.map((_, i) => 3 + i * 3 + ' 0 R').join(' ')}]>>`);
+    this.pages.forEach((p, i) => { const a = 3 + i * 3, s = 'q 595 0 0 842 0 0 cm /I Do Q'; obj(a, `<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</XObject<</I ${a + 1} 0 R>>>>/Contents ${a + 2} 0 R>>`); obj(a + 1, `<</Type/XObject/Subtype/Image/Width ${this.W}/Height ${this.H}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${p.length}>>stream\n`, p, '\nendstream'); obj(a + 2, `<</Length ${s.length}>>stream\n${s}\nendstream`); });
+    const x = at, n = 3 + N * 3; w(`xref\n0 ${n}\n0000000000 65535 f \n` + off.slice(1).map(o => String(o).padStart(10, '0') + ' 00000 n \n').join('') + `trailer<</Size ${n}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`);
+    return new File(out, name, { type: 'application/pdf' });
+  }
+}
+const making = async (btn, fn) => { const b = btn.querySelector('span') || btn, t = b.textContent; btn.disabled = true; b.textContent = 'Making…'; try { await Promise.all([400, 500, 600].map(w => document.fonts.load(w + ' 20px Inter'))); await fn(); } catch { toast('The PDF couldn’t be made'); } b.textContent = t; btn.disabled = false; };
+$('pdf').onclick = () => making($('pdf'), async () => {
+  const p = new Pdf(), es = live().filter(e => Y(e) === year).sort((a, b) => -byNew(a, b)), by = MON.map((_, m) => es.filter(e => M(e) === m)), f = five(year), max = Math.max(...by.map(b => stackOf(b, f)));
+  await p.page(); p.x.fillStyle = '#F5F5F6'; p.x.fillRect(0, 0, p.W, p.H); p.y = 170; await p.text(yearDoc(year)?.name || `Your ${year}`, 92, { weight: 700, gap: 10 }); if (yearDoc(year)?.name) await p.text(String(year), 40, { color: '#66666F' });
+  const cw = (p.W - 2 * p.m) / 12, h = Math.min(56, 960 / max - 6);
+  by.forEach((b, m) => { let up = 0; b.forEach(e => { const u = size(e, f), t = u * (h + 6) - 6; up += t + 6; p.x.globalAlpha = u > 1 ? 1 : .55; p.x.fillStyle = INK[e.kind]; p.x.beginPath(); p.x.roundRect(p.m + m * cw + 4, 1546 - up, cw - 10, t, Math.min(14, h / 2.5)); p.x.fill(); }); p.x.globalAlpha = 1; p.x.fillStyle = '#66666F'; p.x.font = '400 28px Inter, sans-serif'; p.x.fillText(MON[m][0], p.m + m * cw + cw / 2 - 12, 1556); });
+  await p.page(); if (f.size) { await p.text(`What made ${year}`, 50, { weight: 500, gap: 8 }); for (const e of fiveOf(year)) await p.text(title(e), 32, { weight: 500, left: 52, gap: 6 }); p.y += 40; }
+  for (const [m, b] of by.entries()) if (b.length) { await p.need(170); await p.text(MON[m], 50, { weight: 500, gap: 8 });
+    for (const e of b) { await p.need(110); p.x.fillStyle = INK[e.kind]; p.x.beginPath(); p.x.roundRect(p.m, p.y + 9, 24, 24, 8); p.x.fill();
+      await p.text((e.star ? '★ ' : '') + title(e), 32, { weight: 500, left: 52 }); await p.text(span(e), 24, { color: '#66666F', left: 52, gap: 6 }); if (e.who?.length) await p.text('With ' + and(e.who), 26, { left: 52, gap: 6 }); if (e.note) await p.text(e.note, 26, { left: 52, gap: 8 }); for (const l of e.later || []) await p.text(`${fullDate(l.at)}: ${l.text}`, 26, { left: 52, gap: 8, color: '#44444C' }); for (const id of e.photos) await p.image(id, 720, 520, 52); p.y += 20; } p.y += 30; }
+  const ss = sessions().filter(e => Y(e) === year);
+  if (ss.length) { await p.need(260); await p.text('Activity', 50, { weight: 500, gap: 8 }); await p.text(`${mins(sum(ss, 'mins'))} in all`, 32, { left: 52, weight: 500 }); for (const [k, xs] of split(ss)) await p.text(`${ACT[k]}: ${mins(sum(xs, 'mins'))}${sum(xs, 'km') ? `, ${big(sum(xs, 'km'))} km` : ''}, ${times(xs.length)}`, 28, { left: 52 }); }
+  offer(await p.file(`my-${year}.pdf`), `Your ${year} is ready`, 'Save it to Files, or print it from the share menu.');
+});
+$('casPdf').onclick = () => making($('casPdf'), async () => {
+  const p = new Pdf(), es = casItems(), f = $('from').value, t = $('to').value; await p.page();
+  await p.text('Record of activities for CAS', 52, { weight: 600, gap: 6 }); await p.text(f || t ? `${f ? 'From ' + fullDate(f) : 'Up'} ${t ? 'to ' + fullDate(t) : 'onwards'}` : 'All dates', 28, { color: '#66666F', gap: 26 });
+  let n = 0; for (const e of es) { e._n = ++n; await p.need(120); await p.text(`${n}. ${title(e)}`, 31, { weight: 600 }); await p.text([span(e), e.type, e.role, e.org, e.level].filter(Boolean).join('; '), 26, { left: 40 }); if (e.note) await p.text(e.note, 25, { left: 40 }); if (!e.photos.length) await p.text('Proof not attached', 24, { left: 40, color: '#9A3F3F' }); p.y += 22; }
+  for (const [i, e] of es.entries()) { delete e._n; for (const id of e.photos) { await p.page(); await p.text(`Certificate for item ${i + 1}: ${title(e)}`, 28, { weight: 500, gap: 20 }); await p.image(id, p.W - 2 * p.m, p.H - p.y - p.m - 20); } }
+  offer(await p.file('cas-record.pdf'), 'Your CAS record is ready', 'The list comes first, then each certificate on its own page.');
+});
+
+/* ---------- moving around ---------- */
+const years = () => { const n = new Date().getFullYear(); document.querySelectorAll('.yr').forEach(y => { y.innerHTML = `<button data-y="-1" aria-label="Previous year">${ic('left')}</button>${year}<button data-y="1" aria-label="Next year"${year >= n ? ' disabled' : ''}>${ic('right')}</button>`; }); };
+const draw = () => { years(); drawStatus(); ({ timeline: drawTimeline, look: drawLook, sport: drawSport })[tab](); };
+const TABS = ['look', 'timeline', 'sport'];
+const go = t => {
+  const turn = () => { tab = t; toastEl.hidden = true; if (t === 'look') { fall = true; month = picked = null; } if (t === 'sport') { sMore = false; } for (const s of TABS) $(s).hidden = s !== t; $('ind').style.transform = `translateX(${TABS.indexOf(t) * 100}%)`; document.body.dataset.at = t; document.querySelectorAll('nav [data-tab]').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current')); $('main').scrollTop = 0; draw(); };
+  if (t !== tab && document.startViewTransition && !matchMedia('(prefers-reduced-motion:reduce)').matches) document.startViewTransition(turn); else turn();
+};
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go(b.dataset.tab));
+document.addEventListener('click', e => { const o = e.target.closest('[data-open]'), y = e.target.closest('[data-y]'); if (o) { const e = entries.get(o.dataset.open); if (tab === 'sport' || e?.kind === 'sport' && !e.star || (tab === 'timeline' && filter === 'work' && $('casOnly').checked)) openEntry(o.dataset.open); else openMemory(o); } if (y) { year += +y.dataset.y; fall = true; month = picked = null; draw(); } });
+addEventListener('online', () => sync());
+let left = 0, day = iso(); // a date picked for backfilling doesn't linger into the next day's entries
+document.addEventListener('visibilitychange', () => { if (document.hidden) { left = Date.now(); if ($('ritual').open) $('ritual').keep(); } else { if (Date.now() - left > 18e5 && !$('line').value && !fresh.length) when = ''; if ($('compose').open) drawAdd(); if (day !== iso()) { day = iso(); picked = null; if (!document.querySelector('dialog[open]')) draw(); } if (pending() || state) sync(); else drawStatus(); } });
+
+(async () => {
+  try { idb = await openDb(); for (const e of await all('entries')) entries.set(e.id, e); conf = await get('meta', 'conf') || null; last = await get('meta', 'last') || 0; }
+  catch { document.body.innerHTML = '<p style="padding:60px 24px">Kept can’t store anything here. Turn off Private Browsing, or open it from your Home Screen.</p>'; return; }
+  try { const d = JSON.parse(localStorage.getItem('kept-draft')); if (d) { $('line').value = d.text || ''; $('who').value = str(d.who); when = isDate(d.when) ? d.when : ''; kind = d.kind === 'work' ? 'work' : 'life'; if (d.kind === 'sport') d.chosen = false; chosen = !!d.chosen; fresh = (d.fresh || []).filter(okId); if (!d.text && !fresh.length) when = ''; } } catch {}
+  if (!kept().some(e => Y(e) === year) && kept().length) year = Math.max(...kept().map(Y));
+  go('look'); sync();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+})();
+}
